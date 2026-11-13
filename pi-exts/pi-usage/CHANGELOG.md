@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Xiaomi Token Plan regions (AMS/CN/SGP) query the dedicated Token Plan credits endpoint before model probing, showing the billing-period credit usage percentage with used/total/remaining credits, plan code, period range, and auto-renew status.
+
+### Fixed
+
+- Restore the `BoundApiKey` type dropped during the vendor-instances merge, fixing `npm run check`.
+
 ## [0.2.1] - 2026-11-09
 
 ### Fixed
