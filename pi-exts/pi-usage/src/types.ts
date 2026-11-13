@@ -43,6 +43,13 @@ export interface BoundProviderAuth {
 	source?: string;
 }
 
+/** API key paired with the provider base URL it was resolved for. */
+export interface BoundApiKey {
+	apiKey: string;
+	baseUrl: string;
+	source?: string;
+}
+
 export interface AnthropicAuth {
 	token?: string;
 	headers?: ProviderHeaders;

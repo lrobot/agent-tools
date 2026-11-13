@@ -393,11 +393,15 @@ export async function checkVendorInstance(
 	ctx: Pick<UsageContext, "modelRegistry"> | undefined,
 	signal?: AbortSignal,
 ): Promise<VendorInstanceUsage | undefined> {
-	const auth = instance.apiKey !== undefined && instance.baseUrl !== undefined
+	const resolved = instance.apiKey !== undefined && instance.baseUrl !== undefined
 		? { apiKey: instance.apiKey, baseUrl: instance.baseUrl }
 		: ctx
 			? await resolveBoundProviderAuth(ctx, instance.providerId)
 			: undefined;
+	// Vendor checks require a concrete key; registry auth may resolve without one.
+	const auth: BoundApiKey | undefined = resolved?.apiKey
+		? { apiKey: resolved.apiKey, baseUrl: resolved.baseUrl, ...(resolved.source !== undefined && { source: resolved.source }) }
+		: undefined;
 	if (!auth || signal?.aborted) return undefined;
 
 	const base: VendorInstanceUsage = {
