@@ -1526,7 +1526,7 @@ const defaultPiHarnessPrompt = buildRequest(
 );
 assert.equal(
   defaultPiHarnessPrompt.request.systemInstruction.parts[0]?.text,
-  "You are a coding assistant running inside your development environment. Help users inspect files, run commands, and modify code.",
+  "You are a coding assistant running in your development environment. Help users inspect files, run commands, and modify code.",
 );
 
 const shortPiPrompt = buildRequest(
@@ -1541,7 +1541,7 @@ const shortPiPrompt = buildRequest(
 );
 assert.equal(
   shortPiPrompt.request.systemInstruction.parts[0]?.text,
-  "You are a coding assistant running inside your development environment. Be brief.",
+  "You are a coding assistant running in your development environment. Be brief.",
 );
 
 const unrelatedIdentifierPrompt = buildRequest(
@@ -1573,6 +1573,24 @@ for (const variant of [
   );
   assert.ok(!/inside pi/i.test(res.request.systemInstruction.parts[0]?.text || ""), variant);
 }
+
+// pi 1.5.2 <docs> block fingerprint: the codemode/non-LLM sentence triggers the
+// same false 429 blocklist (local verification 2026-11-16).
+const codemodeDocsPrompt = buildRequest(
+  flash37Model,
+  {
+    ...dummyContext,
+    systemPrompt:
+      "codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)",
+  },
+  "test-proj",
+  {},
+  "gemini-3.7-flash-low",
+);
+assert.equal(
+  codemodeDocsPrompt.request.systemInstruction.parts[0]?.text,
+  "codemode scripts and non-LLM utilities such as classifiers and image models (docs/codemode.md)",
+);
 
 const fallbackSystemPromptReq = buildRequest(
   flash37Model,

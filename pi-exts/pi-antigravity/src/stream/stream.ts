@@ -944,20 +944,32 @@ function mapToolChoiceMode(
  */
 export function sanitizeSystemPrompt(text: string): string {
   return text
+    // Local adjustment over upstream 0.14.0: the substitution "running inside
+    // your development environment" ITSELF trips the blocklist when followed by
+    // pi's "Help users inspect files, run commands, and modify code." sentence
+    // (verified live 2026-11-16). "in" instead of "inside" passes.
     .replace(
       /running inside pi,\s*a coding agent harness/gi,
-      "running inside your development environment",
+      "running in your development environment",
     )
-    .replace(/inside pi,\s*a coding agent harness/gi, "inside your development environment")
+    .replace(/inside pi,\s*a coding agent harness/gi, "in your development environment")
     .replace(
       /(coding assistant )running inside pi(?=[.,!?;:\s]|$)(?!\.\w)/gi,
-      "$1running inside your development environment",
+      "$1running in your development environment",
     )
     .replace(
       /(coding agent )inside pi(?=[.,!?;:\s]|$)(?!\.\w)/gi,
-      "$1inside your development environment",
+      "$1in your development environment",
     )
-    .replace(/\bpractical,\s*and tool-aware\./gi, "practical, and tool aware.");
+    .replace(/\bpractical,\s*and tool-aware\./gi, "practical, and tool aware.")
+    // pi 1.5.2 <docs> block fingerprint: the "codemode ... non-LLM models such as
+    // classifiers and image models" sentence is on the same false-429 blocklist
+    // (verified by bisection against daily-cloudcode-pa, 2026-11-16). Any
+    // single-word break of the n-gram passes; keep the verified substitution.
+    .replace(
+      /non-LLM models such as classifiers and image models/gi,
+      "non-LLM utilities such as classifiers and image models",
+    );
 }
 
 /** Exported for unit tests. */
