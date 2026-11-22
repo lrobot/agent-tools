@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -127,10 +128,30 @@ export function yq(file: string, expr: string, extraEnv: Record<string, string> 
 }
 
 // yqGet(file, key, subpath): safe `.[strenv(K)]<subpath>` lookup, e.g.
-// yqGet(instancesYaml, instance, ".provider_name // \"\"")
 export function yqGet(file: string, key: string, subpath = ""): string {
   const expr = `.[strenv(K)]${subpath}`;
   return yq(file, expr, { K: key });
+}
+
+// yqToJson(file): the whole document as JSON text. cld resolves every yaml
+// through yq rather than bundling a yaml parser into the standalone binary
+// (which must build with zero node_modules - see cld-ts/build.ts), so this is
+// how ts-lib/limits.ts's pluggable parser is satisfied for cld. Empty file or
+// missing yq yields "{}" so callers can always JSON.parse the result.
+//
+// `-o=json` (not `-r`): the shared yq() always passes -r, which for a map emits
+// YAML. This runs its own invocation so the output is actually JSON.
+export function yqToJson(file: string): string {
+  if (!existsSync(file)) return "{}";
+  try {
+    const out = execFileSync("yq", ["-o=json", ".", file], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    return out || "{}";
+  } catch {
+    return "{}";
+  }
 }
 
 // yqGetNested(file, key1, key2, subpath): `.[strenv(K1)][strenv(K2)]<subpath>`
@@ -462,30 +483,54 @@ export function fetchLiveModels(baseUrl: string, apiKey: string, modelsUrlOverri
 // mid-task through whatever channel a request happens to route to (observed
 // first-hand while probing globalai.vip's deepseek-v4-flash) - underestimating
 // only wastes headroom / triggers compaction a bit early, the safer failure
-// mode. Matching is exact-id only, deliberately no fuzzy aliasing: a wrong
-// correction is worse than no correction.
+// mode.
+//
+// Every hit keeps the VENDOR that published it, even though lookupContextRef
+// discards it: a platform's own vendor subtree (models.dev carries
+// `tencent-token-plan`, `xiaomi-token-plan-cn`, ...) is the closest thing to an
+// authoritative number for that platform, and `alias: "<vendor>/<id>"` in
+// model_limits.yaml is how a human pins one. See ts-lib/limits.ts.
 export interface ContextRefEntry {
   context?: number;
   output?: number;
 }
 
-export type ContextRefCatalog = Map<string, ContextRefEntry[]>;
+export interface ContextRefRow extends ContextRefEntry {
+  vendor: string;
+}
+
+export type ContextRefCatalog = Map<string, ContextRefRow[]>;
 
 export function parseContextRefCatalog(body: string): ContextRefCatalog {
   const data = JSON.parse(body) ?? {};
   const byModel: ContextRefCatalog = new Map();
-  for (const vendor of Object.values(data) as any[]) {
-    const models = vendor?.models ?? {};
+  for (const [vendor, v] of Object.entries(data) as [string, any][]) {
+    const models = v?.models ?? {};
     for (const [modelId, m] of Object.entries(models as Record<string, any>)) {
       const context = toNumber(m?.limit?.context);
       const output = toNumber(m?.limit?.output);
       if (context === undefined && output === undefined) continue;
       const list = byModel.get(modelId) ?? [];
-      list.push({ context, output });
+      list.push({ vendor, context, output });
       byModel.set(modelId, list);
     }
   }
   return byModel;
+}
+
+// ── model_limits.yaml path (the human-owned alias/override table) ────────
+// Sits next to providers.yaml, reached through the same per-machine symlink,
+// so plain dirname() on the unresolved path would land in ~/.local/bin. Same
+// realpath treatment as CONFIG_YAML in pi-exts/pi-yaml-providers/index.ts,
+// with the raw path as the fallback when the symlink target is missing.
+export function resolveModelLimitsYaml(providersYaml?: string): string {
+  if (process.env.AGENT_MODEL_LIMITS_YAML) return process.env.AGENT_MODEL_LIMITS_YAML;
+  const raw = providersYaml ?? resolveProvidersYaml();
+  let resolved = raw;
+  try {
+    resolved = realpathSync(raw);
+  } catch {}
+  return path.join(path.dirname(resolved), "model_limits.yaml");
 }
 
 function mode(values: number[]): number | undefined {
@@ -547,6 +592,25 @@ export interface ContextRefCacheEntry {
   catalog: ContextRefCatalog;
 }
 
+// Cache rows carry the vendor since the format change that added
+// ContextRefRow. Files written by an older build hold rows without it; those
+// are still usable (the id and limits are what matter) and simply read back
+// with an empty vendor, which only disables `alias: "<vendor>/<id>"` pinning
+// against a stale cache - a refresh restores it.
+function readCatalogRows(raw: any): ContextRefCatalog {
+  const catalog: ContextRefCatalog = new Map();
+  for (const [id, rows] of Object.entries((raw ?? {}) as Record<string, any[]>)) {
+    if (!Array.isArray(rows)) continue;
+    catalog.set(
+      id,
+      rows
+        .filter((r) => r && typeof r === "object")
+        .map((r) => ({ vendor: typeof r.vendor === "string" ? r.vendor : "", context: r.context, output: r.output })),
+    );
+  }
+  return catalog;
+}
+
 export function readContextRefCache(cacheDir: string, url: string): ContextRefCacheEntry | null {
   const file = contextRefCacheFile(cacheDir, url);
   if (!existsSync(file)) return null;
@@ -557,7 +621,7 @@ export function readContextRefCache(cacheDir: string, url: string): ContextRefCa
     }
     return {
       fetchedAt: parsed.fetchedAt,
-      catalog: new Map(Object.entries(parsed.catalog as Record<string, ContextRefEntry[]>)),
+      catalog: readCatalogRows(parsed.catalog),
     };
   } catch {
     return null;

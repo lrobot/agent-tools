@@ -14,6 +14,15 @@ export interface ProviderEntry {
   // cld-ts/lib.ts's parseContextRefCatalog/lookupContextRef and index.ts's
   // toModelConfigs.
   max_context_ref?: string;
+  // Which vendor subtree of that catalog to trust for this provider
+  // ("tencent-token-plan"). The same id is listed by dozens of resellers with
+  // slightly different numbers; the platform's own subtree is authoritative.
+  // Falls back to the mode across all vendors when unset. See ts-lib/limits.ts.
+  max_context_vendor?: string;
+  // Make `alias` entries in model_limits.yaml beat the live /models value for
+  // this provider. Off by default: an alias is a lookup aid, and the live
+  // listing is the platform's report for this very key.
+  prefer_alias?: boolean;
 }
 
 export interface InstanceEntry {
@@ -117,4 +126,4 @@ export function inferApi(baseUrl: string): "anthropic-messages" | "openai-comple
 // Cross-machine yaml path resolvers live in ts-lib/lib.ts; re-exported here
 // so index.ts (pi's extension entry point) never runtime-imports from
 // ../../ts-lib/lib directly - see the comment in contextRef.ts.
-export { resolveInstancesYaml, resolveProvidersYaml } from "../../ts-lib/lib";
+export { resolveInstancesYaml, resolveModelLimitsYaml, resolveProvidersYaml } from "../../ts-lib/lib";

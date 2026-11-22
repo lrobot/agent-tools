@@ -1,0 +1,223 @@
+# model_limits.yaml - human-owned authority for model context/output windows.
+#
+# Copy this file to model_limits.yaml (same directory as providers.yaml) and
+# delete what you don't need. Every entry is optional and additive: delete a
+# line and the next source takes over; delete the whole file and behavior is
+# exactly what it was before this file existed.
+#
+# WHY THIS FILE EXISTS
+#   Platforms rename models. DeepSeek's `deepseek-v4-pro` is sold as
+#   `deepseek/deepseek-v4-pro`, `deepseek-v4-pro-0813` or `DeepSeek-V4-Pro`
+#   depending on the reseller, and Alibaba lists `ZHIPU/GLM-5.3-FlashX` for a
+#   model models.dev calls `glm-5.3-flashx`. A catalog lookup keyed on the exact
+#   string the platform chose misses every one of those, and a miss means
+#   falling back to a placeholder (128000) - for a 1M-window model that makes
+#   the agent compact ~8x too early.
+#
+# HOW A WINDOW IS DECIDED (first hit wins)
+#   1. overrides          (this file)  a number written here always wins
+#   2. live /models                    what the platform reports for this key now
+#   3. alias              (this file)  -> which catalog entry to read instead
+#   4. max_context_ref                 models.dev, exact id
+#   5. rewrite            (this file)  -> clean the id up, retry the catalog
+#   6. default_limits     (this file)  per-provider floor for unknown ids
+#   7. 128000 / 8192                   last resort, means "nobody knows"
+#
+# LAYOUT
+#   Top level = PROVIDER names from providers.yaml (not instance names from
+#   instances.yaml). The spelling problem belongs to the platform, and several
+#   instances can share one provider (globalai / globalaijc), so an entry here
+#   covers all of them.
+#   Under each provider: overrides / alias / rewrite / default_limits.
+#   A special top-level `global:` section applies to every provider; a
+#   per-provider entry of the same key wins over it.
+#
+# LOCATION
+#   Next to providers.yaml, or set AGENT_MODEL_LIMITS_YAML to point elsewhere.
+
+
+# ════════════════════════════════════════════════════════════════════════
+# global - entries that apply to EVERY provider
+# ════════════════════════════════════════════════════════════════════════
+#
+# Right now this only holds rewrite rules, because id decoration is a
+# cross-platform problem: every gateway invents its own suffixes. Overrides and
+# aliases are per-platform and belong under the provider.
+global:
+  # ── rewrite ──────────────────────────────────────────────────────────
+  # Mechanical cleanup of an id before retrying the catalog. Same idea as
+  # alias, generalized to a rule so you don't enumerate every model.
+  #
+  # Applied in table order, exactly once each, and NEVER recursively: an id that
+  # rewrites to something still unknown is not rewritten again, so a loose rule
+  # cannot walk one model into another.
+  #
+  # A rewritten lookup is not penalised for cross-vendor disagreement: it takes
+  # the mode over vendors and breaks ties toward the SMALLER number, same as an
+  # exact hit. Under-estimating a coding agent's window costs a little headroom;
+  # over-estimating risks a context-length-exceeded error mid-task. What it does
+  # carry is a `~` marker in /modelcontext, so a wrong result is visible.
+  #
+  # These defaults moved 119 ids off the placeholder, measured across 756 real
+  # model ids with an empty table (the ladder overall resolves 708 of 756, 94% -
+  # but only 386 of those have a number somebody actually stated for that id;
+  # the rest are covered by default_limits and stay flagged as guesses).
+  rewrite:
+    # claude's client-side 1M selector (cld appends it); never part of a real id.
+    - pattern: "\\[1m\\]$"
+      to: ""
+    # openrouter / batch variants
+    - pattern: ":free$"
+      to: ""
+    - pattern: ":batch$"
+      to: ""
+    # dated snapshots: deepseek-v4-pro-0813, gpt-5-2025-08-07
+    - pattern: "-(20\\d{6}|\\d{4}-\\d{2}-\\d{2})$"
+      to: ""
+    # capability suffixes bolted on by the gateway
+    - pattern: "-(thinking|reasoning|nothinking|highspeed|fast|preview|beta|latest)$"
+      to: ""
+    # short suffix markers: claude-opus-4-6-c
+    - pattern: "-c$"
+      to: ""
+    # upstream vendor prefix that models.dev files under its own vendor instead:
+    # ZHIPU/GLM-5.3 -> GLM-5.3
+    - pattern: "^[A-Z]+/"
+      to: ""
+
+
+# ════════════════════════════════════════════════════════════════════════
+# tencent
+# ════════════════════════════════════════════════════════════════════════
+tencent:
+  # ── overrides ────────────────────────────────────────────────────────
+  # Absolute numbers. Win over everything, live /models included: a line here
+  # answers exactly the case where the platform's own report is wrong or absent.
+  #
+  # `context: 0` is meaningful and different from omitting the key: it records
+  # "this is not a chat model" (image / video / 3d / tts), which keeps it out of
+  # the 128000 default instead of pretending it has a context window.
+  overrides:
+    deepseek-v4-pro-202606: { context: 1048576, output: 393216 }
+    hy-3d-express: { context: 0, output: 0 }
+    tripo-3d-p1: { context: 0, output: 0 }
+
+  # ── alias ────────────────────────────────────────────────────────────
+  # THE DIRECTION MATTERS - read this before adding an entry.
+  #
+  #   alias:
+  #     <SOURCE: the id the platform actually reports> : <TARGET: the id models.dev knows>
+  #
+  #   KEY = SOURCE. The model id that appears in that provider's /models listing
+  #         and that you would type into pi or cld. This is what gets looked up.
+  #         It does NOT need to exist in models.dev.
+  #
+  #   VALUE = TARGET. The catalog id to read the numbers from. It MUST exist in
+  #         the catalog, or the alias does nothing and resolution simply
+  #         continues to the next fallback.
+  #
+  #   So read   `deepseek-v4-pro-202606: deepseek/deepseek-v4-pro`  as:
+  #     "when the platform says  deepseek-v4-pro-202606 ,
+  #      look up                 deepseek/deepseek-v4-pro  instead"
+  #
+  #   Only the KEY is matched. The reverse is deliberately NOT done: a catalog id
+  #   is not automatically an alias for every platform that serves it.
+  #
+  # TWO FORMS OF TARGET
+  #   "<id>"           read that id across all vendors, taking the mode over them.
+  #                    Use when the id is distinctive and vendors agree.
+  #   "<vendor>/<id>"  read that id from THAT vendor's subtree only. models.dev
+  #                    is partitioned by vendor (324 of them: `deepseek`,
+  #                    `zhipuai`, `tencent-token-plan`, `xiaomi-token-plan-cn`,
+  #                    `alibaba-token-plan-cn`, `minimax-coding-plan`, ...), and
+  #                    a platform's own subtree uses that platform's own spelling
+  #                    and numbers. Prefer this form when a platform-specific
+  #                    number disputes the cross-vendor average.
+  #
+  #   A catalog id may itself contain a slash (the openrouter tree lists
+  #   "deepseek/deepseek-v4-pro"), so a slash in the target is ambiguous on its
+  #   own. The resolver tries "<vendor>/<id>" first, then the whole string as an
+  #   id, then the part after the first slash - first one that hits wins.
+  #
+  # Live /models still wins over an alias by default: an alias is a lookup aid,
+  # not a claim about what this specific key serves. Set `prefer_alias: true` on
+  # the provider in providers.yaml to make the alias win as well. (That flag
+  # lives in providers.yaml, not here, because it describes the endpoint.)
+  alias:
+    # The platform invents a dated snapshot name for a model models.dev only
+    # knows under its canonical id.
+    deepseek-v4-pro-202606: deepseek/deepseek-v4-pro
+
+  # ── default_limits ───────────────────────────────────────────────────
+  # The per-provider floor: what to use for an id that resolved to nothing.
+  # Replaces the global 128000/8192 for this provider. One line here is often
+  # enough to make a whole platform sane when its models share a window - far
+  # cheaper than writing an override per id. Omit either field to keep the
+  # built-in default for it.
+  default_limits: { context: 262144, output: 65536 }
+
+
+# ════════════════════════════════════════════════════════════════════════
+# aliyuncs
+# ════════════════════════════════════════════════════════════════════════
+aliyuncs:
+  overrides:
+    # A private id that exists in no catalog, and that no rewrite rule can clean
+    # up into one: the value has to be written out.
+    cmaas-qwen3.8-flash: { context: 1000000, output: 131072 }
+
+  alias:
+    # The reseller prefixes the real vendor into the model id; the catalog files
+    # it under the vendor's own tree.
+    ZHIPU/GLM-5.3-FlashX: zhipuai/glm-5.3-flashx
+    vanchin/deepseek-v4.1-flash: deepseek/deepseek-v4.1-flash
+
+  default_limits: { context: 131072, output: 8192 }
+
+
+# ════════════════════════════════════════════════════════════════════════
+# mmpg - a one-off alias instead of a rewrite rule
+# ════════════════════════════════════════════════════════════════════════
+mmpg:
+  alias:
+    # Use a rewrite rule (above) for a pattern; an alias is for the one-offs.
+    MiniMax-M2.1-highspeed: MiniMax-M2.1
+
+
+# ════════════════════════════════════════════════════════════════════════
+# volcengine - per-provider rewrite rule
+# ════════════════════════════════════════════════════════════════════════
+volcengine:
+  # Per-provider rewrite rules run AFTER the global ones, so a rule here only
+  # sees ids the global pass already cleaned up.
+  rewrite:
+    # doubao publishes YYMMDD suffixes the catalog doesn't use.
+    - pattern: "-26\\d{4}$"
+      to: ""
+
+  default_limits: { context: 262144, output: 32768 }
+
+
+# ════════════════════════════════════════════════════════════════════════
+# deepseek - `overrides` vs `alias`, which one to reach for
+# ════════════════════════════════════════════════════════════════════════
+#
+# models.dev's cross-vendor mode for `deepseek-v4-pro` says 1000000, but
+# DeepSeek's own tree says 1048576. Either of these fixes it:
+#
+#   overrides:                 # "the number must be this", regardless of catalog
+#     deepseek-v4-pro: { context: 1048576, output: 393216 }
+#
+#   alias:                     # "read DeepSeek's entry", number comes from there
+#     deepseek-v4-pro: deepseek/deepseek-v4-pro
+#
+# Prefer `alias` when the dispute is only *which catalog entry* is right: it
+# keeps following upstream if DeepSeek later changes the window. Reserve
+# `overrides` for when the catalog's own number is wrong, or when there is no
+# catalog entry to point at.
+#
+# Both are commented out here because models.dev already has this id; uncomment
+# at most one.
+# deepseek:
+#   overrides:
+#     deepseek-v4-pro: { context: 1048576, output: 393216 }

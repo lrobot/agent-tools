@@ -1,12 +1,14 @@
 import os from "os";
 import path from "path";
 import { realpathSync } from "fs";
+import { parse as parseYaml } from "yaml";
 import {
   isInstanceInProfile,
   loadInstances,
   loadProviders,
   loadSecrets,
   resolveInstancesYaml,
+  resolveModelLimitsYaml,
   resolveProvidersYaml,
   compileModelExcludes,
   isModelExcluded,
@@ -16,11 +18,20 @@ import {
   type ProviderEntry,
 } from "./config";
 import { getModelIds } from "./models";
-import { getContextRef, lookupContextRef, type ContextRefEntry } from "./contextRef";
+import {
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_MAX_TOKENS,
+  getContextRef,
+  loadModelLimitsTable,
+  resolveAll,
+  resolveModelLimits,
+  type ModelLimitsTable,
+  type ResolveAllResult,
+} from "./contextRef";
 // Type-only import: erased at transpile time, so it never hits jiti's runtime
 // resolver - safe even though index.ts must not RUNTIME-import from
 // ../../ts-lib/lib directly (see the comment in contextRef.ts).
-import type { LiveModel } from "../../ts-lib/lib";
+import type { ContextRefCatalog, LiveModel } from "../../ts-lib/lib";
 
 // Cross-machine config locations (see ts-lib/lib.ts resolve*Yaml for the full
 // rationale): instances is a home-dir dotfile synced via dotfiles; providers
@@ -48,32 +59,48 @@ const INSTANCES_YAML = resolveInstancesYaml();
 const SECRETS_YAML = path.join(os.homedir(), ".ssh", "secret.yaml");
 const TTL_MS = 24 * 60 * 60 * 1000;
 
-// Placeholder defaults for models whose /models listing doesn't expose
-// context/output-token limits (most providers - see design_pi_extension.md
-// §5). Real values from the live response (or cache) win when present.
-const DEFAULT_CONTEXT_WINDOW = 128000;
-const DEFAULT_MAX_TOKENS = 8192;
-
 type ModelConfig = ReturnType<typeof toModelConfigs>[number];
 
-// contextRefFor: optional lookup into a provider's `max_context_ref` catalog
-// (see cld-ts/lib.ts's lookupContextRef) - only consulted when the live
-// /models listing itself didn't say (contextWindow/maxTokens undefined).
-// Precedence is therefore: live value > max_context_ref > placeholder default.
-export function toModelConfigs(models: LiveModel[], contextRefFor?: (id: string) => ContextRefEntry) {
-  return models.map(({ id, contextWindow, maxTokens, reasoning, images }) => {
-    const ref = contextWindow === undefined || maxTokens === undefined ? contextRefFor?.(id) ?? {} : {};
+// toModelConfigs turns a live /models listing into pi's model configs. Limit
+// resolution is delegated to resolveAll (ts-lib/limits.ts), which walks the
+// whole ladder: model_limits.yaml overrides -> live value -> alias -> catalog
+// (exact, then rewritten) -> provider default -> 128000 placeholder.
+//
+// `limitsOpts` carries everything the ladder needs per provider. Omit it and
+// every model falls straight through to the placeholder - the same behavior as
+// before this existed.
+//
+// A model whose window came from a fuzzy stage gets a ` name` suffix marker,
+// deliberately as `name` and never `id`: `id` is what goes on the wire, and
+// rewriting it would break the request. `name` is display-only.
+export function toModelConfigs(
+  models: LiveModel[],
+  limitsOpts?: { table: ModelLimitsTable; provider: string; catalog?: ContextRefCatalog; catalogVendor?: string; preferAlias?: boolean },
+) {
+  const resolved: ResolveAllResult[] = limitsOpts
+    ? resolveAll(models, limitsOpts)
+    : models.map((m) => ({
+        id: m.id,
+        context: m.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+        maxTokens: m.maxTokens ?? DEFAULT_MAX_TOKENS,
+        source: m.contextWindow !== undefined && m.maxTokens !== undefined ? ("live" as const) : ("fallback" as const),
+        fuzzy: m.contextWindow === undefined || m.maxTokens === undefined,
+      }));
+
+  return models.map(({ id, reasoning, images }, i) => {
+    const r = resolved[i];
     return {
       id,
-      name: id,
+      // The heuristic marker: `~` flags a window nobody stated for this id.
+      name: r.fuzzy ? `${id} ~` : id,
       // Unknown (most providers don't expose this) defaults to false/text-only,
       // same conservative default as before - only flips to true when the
       // live listing says so explicitly.
       reasoning: reasoning ?? false,
       input: images ? ["text", "image"] : ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: contextWindow ?? ref.context ?? DEFAULT_CONTEXT_WINDOW,
-      maxTokens: maxTokens ?? ref.output ?? DEFAULT_MAX_TOKENS,
+      contextWindow: r.context,
+      maxTokens: r.maxTokens,
     };
   });
 }
@@ -127,6 +154,9 @@ export function providerRegistrationId(instanceName: string, api: string, apiGro
 interface BuildResult {
   warning?: string;
   registrations?: Array<{ id: string; config: Record<string, unknown> }>;
+  // Per-model resolution detail for `modelcontext`; kept out of the registered
+  // config (pi only needs the numbers).
+  resolved?: Array<ResolveAllResult & { instance: string }>;
 }
 
 async function buildProviderConfig(
@@ -134,7 +164,7 @@ async function buildProviderConfig(
   inst: InstanceEntry,
   providers: Record<string, ProviderEntry>,
   secrets: Record<string, { secret: string }>,
-  opts?: { force?: boolean; globalExcludes?: string[] },
+  opts?: { force?: boolean; globalExcludes?: string[]; limitsTable?: ModelLimitsTable },
 ): Promise<BuildResult> {
   const provider = providers[inst.provider_name];
   if (!provider) return { warning: `instance ${instanceName}: unknown provider ${inst.provider_name}` };
@@ -167,7 +197,10 @@ async function buildProviderConfig(
 
   // Only fetched when the provider opts in - most providers' /models listing
   // already publishes real limits and never needs this (see design_pi_extension.md).
-  let contextRefFor: ((id: string) => ContextRefEntry) | undefined;
+  // The catalog is also what `alias` targets in model_limits.yaml are read
+  // from, so a provider with aliases but no max_context_ref still gets this far
+  // with catalog === undefined and simply skips those stages.
+  let catalog: ContextRefCatalog | undefined;
   let contextRefWarning: string | undefined;
   if (provider.max_context_ref) {
     const ref = await getContextRef(provider.max_context_ref, {
@@ -176,11 +209,24 @@ async function buildProviderConfig(
       force: opts?.force,
     });
     contextRefWarning = ref.warning;
-    contextRefFor = (id) => lookupContextRef(ref.catalog, id);
+    catalog = ref.catalog;
   }
 
   const baseUrl = resolveBaseUrlV1(provider);
-  const groups = [...groupModelsByApi(toModelConfigs(models, contextRefFor))];
+  const limitsTable = opts?.limitsTable ?? loadModelLimitsTable(resolveModelLimitsYaml(), parseYaml);
+  const limitsOpts = {
+    table: limitsTable,
+    provider: inst.provider_name,
+    catalog,
+    catalogVendor: provider.max_context_vendor,
+    preferAlias: provider.prefer_alias,
+  };
+  const configs = toModelConfigs(models, limitsOpts);
+  // Resolved separately from `configs` only to keep the per-model provenance
+  // (source/fuzzy/matched) for `modelcontext` - the numbers are the same ones
+  // toModelConfigs just put into the config. Cheap: pure map lookups.
+  const resolved = resolveAll(models, limitsOpts).map((row) => ({ ...row, instance: instanceName }));
+  const groups = [...groupModelsByApi(configs)];
   const reservedWarning = RESERVED_PROVIDER_IDS.has(instanceName)
     ? `instance ${instanceName}: name collides with a builtin provider; registered with legacy dotc- id`
     : undefined;
@@ -199,6 +245,7 @@ async function buildProviderConfig(
   return {
     warning: [r.warning, contextRefWarning, excludeWarning, reservedWarning].filter(Boolean).join("; ") || undefined,
     registrations,
+    resolved,
   };
 }
 
@@ -213,13 +260,22 @@ export default async function (pi: any) {
   const instances = loadInstances(INSTANCES_YAML);
   const secrets = loadSecrets(SECRETS_YAML);
   const globalExcludes = loadExcludeModels(CONFIG_YAML);
-  const warnings: string[] = [];
+  const limitsTable = loadModelLimitsTable(resolveModelLimitsYaml(), parseYaml);
+  const warnings: string[] = [...limitsTable.warnings];
+
+  // Kept so `modelcontext` can reprint the last resolution without another
+  // round of fetches (the numbers are already decided by registration time).
+  const lastResolved = new Map<string, ResolveAllResult[]>();
+  const record = (name: string, result: BuildResult) => {
+    if (result.resolved) lastResolved.set(name, result.resolved);
+  };
 
   await Promise.all(
     Object.entries(instances).map(async ([name, inst]) => {
       if (!isInstanceInProfile(inst)) return;
-      const result = await buildProviderConfig(name, inst, providers, secrets, { globalExcludes });
+      const result = await buildProviderConfig(name, inst, providers, secrets, { globalExcludes, limitsTable });
       if (result.warning) warnings.push(result.warning);
+      record(name, result);
       registerResult(pi, result);
     }),
   );
@@ -243,10 +299,12 @@ export default async function (pi: any) {
         const result = await buildProviderConfig(name, instances[name], providers, secrets, {
           force: true,
           globalExcludes,
+          limitsTable,
         });
         if (result.warning) {
           ctx.ui.notify(`modelreload ${name}: ${result.warning}`, "warning");
         }
+        record(name, result);
         if (result.registrations?.length) {
           registerResult(pi, result);
           const count = result.registrations.reduce((sum, registration) => {
@@ -255,6 +313,64 @@ export default async function (pi: any) {
           ctx.ui.notify(`modelreload ${name}: ok (${count} models)`, "info");
         }
       }
+    },
+  });
+
+  // `modelcontext [--missing] [instance]` - audit surface for the limit ladder.
+  // Without it the only way to see a wrong window is to notice that compaction
+  // feels off, which is exactly the failure mode this whole subsystem exists to
+  // remove. A row printed with `~` got its number from a stage that had to take
+  // a liberty with the id; `fallback` means nobody knows and 128000 is a guess.
+  pi.registerCommand("modelcontext", {
+    description: "Show resolved context/output limits per model, with the source of each value",
+    handler: async (args: string, ctx: any) => {
+      const flags = args.trim().split(/\s+/).filter(Boolean);
+      const missingOnly = flags.includes("--missing");
+      const only = flags.find((f) => !f.startsWith("--"));
+
+      const instancesToShow = Object.keys(instances).filter(
+        (name) => isInstanceInProfile(instances[name]) && (!only || name === only),
+      );
+      if (only && instancesToShow.length === 0) {
+        ctx.ui.notify(`modelcontext: unknown or inactive instance ${only}`, "warning");
+        return;
+      }
+
+      const lines: string[] = [];
+      let shown = 0;
+      let guessed = 0;
+      for (const name of instancesToShow) {
+        let rows = lastResolved.get(name);
+        if (!rows) {
+          // Not built yet (instance inactive at registration, or `--missing`
+          // right after a profile switch): build it once, without touching the
+          // caches, so the report is never a lie about what pi would register.
+          const inst = instances[name];
+          const result = inst ? await buildProviderConfig(name, inst, providers, secrets, { globalExcludes, limitsTable }) : undefined;
+          rows = result?.resolved ?? [];
+        }
+        for (const row of rows ?? []) {
+          if (missingOnly && row.source !== "fallback") continue;
+          shown++;
+          if (row.source === "fallback") guessed++;
+          const mark = row.source === "fallback" ? "!" : row.fuzzy ? "~" : " ";
+          const via = row.matched && row.matched !== row.id ? ` (${row.matched})` : "";
+          lines.push(
+            `${mark} ${name.padEnd(12)} ${row.id.padEnd(44)} ${String(row.context).padStart(8)} ${String(row.maxTokens).padStart(7)}  ${row.source}${via}`,
+          );
+        }
+      }
+
+      if (lines.length === 0) {
+        ctx.ui.notify(missingOnly ? "modelcontext: nothing is falling back to the placeholder" : "modelcontext: no models registered", "info");
+        return;
+      }
+      const header =
+        `${shown} model(s), ${guessed} on the 128000 placeholder. ` +
+        `Legend: (space)=stated, ~=guessed from the id, !=nobody knows.`;
+      // One notify per line keeps it readable in pi's UI and copy-pasteable.
+      ctx.ui.notify(header, "info");
+      for (const line of lines) ctx.ui.notify(line, "info");
     },
   });
 }

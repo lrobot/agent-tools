@@ -13,6 +13,24 @@ import { readContextRefCache, writeContextRefCache } from "./cache";
 // directly; index.ts must always go through one of them.
 export { lookupContextRef, type ContextRefEntry } from "../../ts-lib/lib";
 
+// Same indirection for the model-limits subsystem (it lives in ts-lib next to
+// lib.ts and imports it, so reaching it from index.ts directly would drag a
+// "../../ts-lib/..." specifier back into the entry point). See the comment
+// above.
+export {
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_MAX_TOKENS,
+  compileRewrite,
+  loadModelLimitsTable,
+  resolveAll,
+  resolveModelLimits,
+  rewriteId,
+  type LimitsSource,
+  type ModelLimitsTable,
+  type ResolveAllResult,
+  type ResolvedLimits,
+} from "../../ts-lib/limits";
+
 export type FetchContextRefFn = (url: string) => ContextRefFetchResult | Promise<ContextRefFetchResult>;
 
 export interface GetContextRefOptions {

@@ -16,20 +16,23 @@ import {
   fzfPick,
   getContextRefSync,
   getSecret,
-  lookupContextRef,
   promptSync,
   requireYq,
   resolveClaudeBinary,
   resolveClaudeContextWindow,
   resolveInstancesYaml,
+  resolveModelLimitsYaml,
   resolveProvidersYaml,
   secretHint,
+  yq,
   yqGet,
   yqGetNested,
   yqKeys,
+  yqToJson,
   type ContextRefCatalog,
   type LiveModel,
 } from "../ts-lib/lib";
+import { loadModelLimitsTable, resolveModelLimits } from "../ts-lib/limits";
 
 // ── argv parsing: `cld <instance> [claude args...]` ───────────────────────
 // argv[2] is checked against live instance keys from the instances yaml
@@ -217,8 +220,11 @@ function runModelSelect(binDir: string, instance: string, provider: string, prov
   }
 
   // Optional max_context_ref catalog (models.dev-shaped) as the fallback for
-  // providers whose /models listing doesn't publish context limits - same
-  // source and precedence as pi-exts/pi-yaml-providers (live > ref > unknown).
+  // providers whose /models listing doesn't publish context limits. The ladder
+  // itself (model_limits.yaml overrides -> live -> alias -> catalog ->
+  // rewrite -> default) lives in ts-lib/limits.ts and is shared with
+  // pi-exts/pi-yaml-providers, so both surfaces record the same window for the
+  // same id. See docs/design_model_limits_resolution.md.
   const maxContextRefUrl = yqGet(providersYaml, provider, '.max_context_ref // ""');
   let contextRefCatalog: ContextRefCatalog | null = null;
   if (maxContextRefUrl) {
@@ -227,12 +233,36 @@ function runModelSelect(binDir: string, instance: string, provider: string, prov
     contextRefCatalog = r.catalog;
   }
 
+  const limitsTablePath = resolveModelLimitsYaml(providersYaml);
+  const limitsTable = loadModelLimitsTable(
+    limitsTablePath,
+    // cld resolves every yaml through yq (see yq/yqGet in ts-lib/lib.ts) rather
+    // than dragging a yaml parser into the standalone binary, which must build
+    // with zero node_modules. yqToJson renders the file as JSON, which
+    // JSON.parse then handles.
+    (text) => JSON.parse(yqToJson(text)),
+  );
+  for (const w of limitsTable.warnings) console.log(`(${w})`);
+  const limitsOpts = {
+    table: limitsTable,
+    provider,
+    catalog: contextRefCatalog ?? undefined,
+    catalogVendor: yqGet(providersYaml, provider, '.max_context_vendor // ""') || undefined,
+    preferAlias: yqGet(providersYaml, provider, ".prefer_alias // false") === "true",
+  };
   const resolveWindow = (id: string): number | undefined => {
-    const bare = id.replace(/(\[1m\])+$/i, "").trim();
-    const liveWin = liveById.get(bare)?.contextWindow ?? liveById.get(id)?.contextWindow;
-    if (liveWin !== undefined) return liveWin;
-    if (contextRefCatalog) return lookupContextRef(contextRefCatalog, bare).context;
-    return undefined;
+    // resolveModelLimits strips the client-side [1m] selector itself, and reads
+    // the live value we already have instead of re-deriving it here.
+    const live = liveById.get(id.replace(/(\[1m\])+$/i, "").trim()) ?? liveById.get(id);
+    const r = resolveModelLimits(id, {
+      ...limitsOpts,
+      live: { context: live?.contextWindow, output: live?.maxTokens },
+    });
+    // `undefined` means "nobody stated it" - resolveClaudeContextWindow treats
+    // that as "write the id as-is", which is the correct no-op. Do not pass the
+    // placeholder through here: 128000 would be exported as if it were measured.
+    if (r.source === "fallback") return undefined;
+    return r.context;
   };
 
   const lines = [`instance: ${instance}`, `provider: ${provider}`, "models:"];

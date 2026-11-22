@@ -1,0 +1,88 @@
+# model_limits.yaml - human-owned authority for model context/output windows.
+#
+# Full annotated reference: model_limits.example.yaml (same directory).
+# This file is the live one: next to providers.yaml, reached through the same
+# ~/.local/bin/providers.yaml symlink (AGENT_MODEL_LIMITS_YAML overrides it).
+#
+# HOW A WINDOW IS DECIDED (first hit wins)
+#   1. overrides       (here)   a number written here always wins
+#   2. live /models             what the platform reports for this key right now
+#   3. alias           (here)   -> which catalog entry to read instead
+#   4. max_context_ref          models.dev, exact id
+#   5. rewrite         (here)   clean the id up, retry the catalog
+#   6. default_limits  (here)   per-provider floor for unknown ids
+#   7. 128000 / 8192            last resort, means "nobody knows"
+#
+# Top level = PROVIDER names from providers.yaml (not instance names), so one
+# entry here covers every instance that shares that provider.
+
+
+# ════════════════════════════════════════════════════════════════════════
+# global - applies to every provider
+# ════════════════════════════════════════════════════════════════════════
+#
+# Mechanical id cleanup before retrying the catalog. A rewrite hit is marked
+# `~` in /modelcontext: the number came from a similarly-named catalog entry,
+# not from one somebody stated for the exact id. Delete this block and ids that
+# only differ by decoration fall back to 128000 again.
+global:
+  rewrite:
+    # claude's client-side 1M selector; never part of a real id
+    - pattern: "\\[1m\\]$"
+      to: ""
+    # openrouter / batch variants
+    - pattern: ":free$"
+      to: ""
+    - pattern: ":batch$"
+      to: ""
+    # dated snapshots: deepseek-v4-pro-0813, gpt-5-2025-08-07
+    - pattern: "-(20\\d{6}|\\d{4}-\\d{2}-\\d{2})$"
+      to: ""
+    # capability suffixes bolted on by the gateway
+    - pattern: "-(thinking|reasoning|nothinking|highspeed|fast|preview|beta|latest)$"
+      to: ""
+    # short suffix markers: claude-opus-4-6-c
+    - pattern: "-c$"
+      to: ""
+    # upstream vendor prefix models.dev files under its own vendor instead:
+    # CMCC/deepseek-v4.1-flash-1017 -> deepseek-v4.1-flash-1017
+    - pattern: "^[A-Z]+/"
+      to: ""
+
+
+# ════════════════════════════════════════════════════════════════════════
+# gzlangze
+# ════════════════════════════════════════════════════════════════════════
+gzlangze:
+  # ── alias ────────────────────────────────────────────────────────────
+  #   alias:
+  #     <SOURCE: the id gzlangze actually reports> : <TARGET: the id models.dev knows>
+  #
+  #   KEY = SOURCE. The exact id from this provider's /models listing, the one
+  #         that ends up in cld.gzlangze.yaml and on the wire. It does NOT need
+  #         to exist in models.dev.
+  #   VALUE = TARGET. The catalog id to read the numbers from. It MUST exist in
+  #         the catalog, otherwise the alias does nothing and resolution simply
+  #         continues to the next source.
+  #
+  #   Only the KEY is matched; the reverse mapping is deliberately not honoured.
+  #
+  #   Target forms: "<id>" reads that id across all vendors and takes the mode;
+  #   "<vendor>/<id>" reads only that vendor's models.dev subtree - use it when
+  #   a platform's own number disputes the cross-vendor average.
+  alias:
+    # gzlangze sells DeepSeek V4.1 Flash under a private CMCC-style name.
+    # "when the platform says cmcc-dsv41017-free, look up
+    #  deepseek-v4.1-flash-1017 instead" -> 1000000 / 384000 from the catalog.
+    cmcc-dsv41017-free: deepseek-v4.1-flash-1017
+
+    # NOTE: the "-free" in the platform's id is not proof the window is free-tier.
+    # models.dev does carry a `deepseek-v4.1-flash-free` entry at 200000/32000.
+    # If gzlangze's free tier is capped harder than the full model, replace the
+    # line above with an explicit fact instead of a catalog pointer:
+    #   overrides:
+    #     cmcc-dsv41017-free: { context: 200000, output: 32000 }
+  #
+  # The listing's other prefixed spellings - CMCC/deepseek-v4.1-flash-1017 and
+  # LLM/deepseek-v4.1-flash-1017 - need no entry here: the `^[A-Z]+/` global
+  # rewrite rule above already strips the prefix into the same catalog id.

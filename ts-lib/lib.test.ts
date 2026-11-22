@@ -180,11 +180,13 @@ test("parseContextRefCatalog collects one entry per vendor that lists the model"
     other: { models: { "unrelated-model": { limit: { context: 8192, output: 4096 } } } },
   });
   const catalog = parseContextRefCatalog(body);
+  // The vendor is retained per row (not collapsed) so `alias: "<vendor>/<id>"`
+  // in model_limits.yaml can pin one subtree - see ts-lib/limits.ts.
   expect(catalog.get("deepseek-v4-flash")).toEqual([
-    { context: 1048576, output: 384000 },
-    { context: 1000000, output: 393216 },
+    { vendor: "deepinfra", context: 1048576, output: 384000 },
+    { vendor: "empiriolabs", context: 1000000, output: 393216 },
   ]);
-  expect(catalog.get("unrelated-model")).toEqual([{ context: 8192, output: 4096 }]);
+  expect(catalog.get("unrelated-model")).toEqual([{ vendor: "other", context: 8192, output: 4096 }]);
   expect(catalog.get("missing-model")).toBeUndefined();
 });
 

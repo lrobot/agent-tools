@@ -33,18 +33,46 @@ agent-tools/
 | `~/.local/bin/providers.yaml` | symlink -> `pi-exts/pi-yaml-providers/providers.yaml` (setup-providers-link) |
 | `~/.agent_instances.yaml` | instance definitions, synced between machines via dotfiles |
 
-Env overrides: `AGENT_PROVIDERS_YAML`, `AGENT_INSTANCES_YAML`
-(read by `resolveProvidersYaml()` / `resolveInstancesYaml()` in `ts-lib/lib.ts`).
+Env overrides: `AGENT_PROVIDERS_YAML`, `AGENT_INSTANCES_YAML`, `AGENT_MODEL_LIMITS_YAML`
+(read by `resolveProvidersYaml()` / `resolveInstancesYaml()` / `resolveModelLimitsYaml()`
+in `ts-lib/lib.ts`).
 
 ## cld context-window detection
 
-`_modelselect` detects each model's real context window (live `/models` listing,
-falling back to the provider's `max_context_ref` catalog) and persists it:
+`_modelselect` detects each model's real context window and persists it:
 >=1M windows become a `[1m]` suffix on the model ID in `cld.<instance>.yaml`
 (client-side selector; claude strips it before the wire), sub-1M windows land in
 an optional `context:` section and are exported as `CLAUDE_CODE_MAX_CONTEXT_TOKENS`
 at launch. Without this, claude assumes 200K for every unrecognized gateway ID and
 auto-compacts there. Full design + wire-capture evidence: `docs/design_cld_context_window.md`.
+
+## Model context limits (renamed models)
+
+Platforms rename models, so an exact-id catalog lookup misses on any respelling
+and silently falls back to a 128000 placeholder - which makes a 1M-window model
+compact ~8x too early. `ts-lib/limits.ts` implements one ladder shared by cld
+and the pi extension, and `model_limits.yaml` (next to `providers.yaml`) is the
+human-owned authority in front of it:
+
+| # | stage | source |
+|---|---|---|
+| 1 | `overrides` | a number written by hand - always wins |
+| 2 | live `/models` | what the platform reports for this key |
+| 3 | `alias` | -> which catalog entry to read instead |
+| 4 | `max_context_ref` | models.dev, exact id |
+| 5 | `rewrite` | clean the id up, retry the catalog |
+| 6 | `default_limits` | per-provider floor for unknown ids |
+| 7 | 128000 / 8192 | nobody knows - flagged, never silent |
+
+`alias` maps **the platform's spelling (key)** to **a catalog id (value)**;
+`<vendor>/<id>` pins one models.dev subtree for platform-specific numbers.
+`/modelcontext` prints every model with the source of its value (`~` = guessed
+from the id, `!` = placeholder) so a wrong window is visible instead of being
+felt as "compaction is acting weird today". The annotated reference is
+`pi-exts/pi-yaml-providers/model_limits.example.yaml`; the live table beside it
+(`model_limits.yaml`) starts minimal and grows as `/modelcontext --missing`
+points at real ids. Design and the measurements behind each stage:
+`docs/design_model_limits_resolution.md`.
 
 ## Git subtrees
 
