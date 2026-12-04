@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import path from "path";
-import type { ContextRefCatalog, ContextRefEntry, LiveModel } from "../../ts-lib/lib";
+import type { ContextRefCatalog, ContextRefRow, LiveModel } from "../../ts-lib/lib";
 
 export interface CacheEntry {
   fetchedAt: number;
@@ -52,7 +52,7 @@ export function readContextRefCache(cacheDir: string, url: string): ContextRefCa
       return null;
     }
     const catalog: ContextRefCatalog = new Map(
-      Object.entries(parsed.catalog as Record<string, ContextRefEntry[]>),
+      Object.entries(parsed.catalog as Record<string, ContextRefRow[]>),
     );
     return { fetchedAt: parsed.fetchedAt, catalog };
   } catch {

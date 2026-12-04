@@ -24,15 +24,20 @@ import {
   resolveModelLimitsYaml,
   resolveProvidersYaml,
   secretHint,
-  yq,
   yqGet,
   yqGetNested,
-  yqKeys,
   yqToJson,
   type ContextRefCatalog,
   type LiveModel,
 } from "../ts-lib/lib";
-import { loadModelLimitsTable, resolveModelLimits } from "../ts-lib/limits";
+import { loadModelLimitsTable, resolveModelLimits, resolveModelLimitsDetailed } from "../ts-lib/limits";
+import {
+  cldModelChoices,
+  cldRuleForUpstream,
+  listConfiguredInstances,
+  loadCldProviderConfig,
+  type CldProviderConfig,
+} from "./config";
 
 // ── argv parsing: `cld <instance> [claude args...]` ───────────────────────
 // argv[2] is checked against live instance keys from the instances yaml
@@ -40,8 +45,7 @@ import { loadModelLimitsTable, resolveModelLimits } from "../ts-lib/limits";
 // a match consumes it as the instance, everything else is a match miss and is
 // treated as passthrough (default/official mode) - same as bare `cld` today.
 function listInstances(instancesYaml: string): string[] {
-  if (!existsSync(instancesYaml)) return [];
-  return yqKeys(instancesYaml).filter((k) => !k.startsWith("_"));
+  return listConfiguredInstances(instancesYaml);
 }
 
 function parseArgs(argv: string[], instancesYaml: string) {
@@ -128,7 +132,7 @@ _cld`);
 // still runs (the static yaml list needs no key), but if that fallback is also
 // empty the missing secret is the actual thing to fix, so carry the diagnosis
 // down here rather than reporting a bare "no models".
-function runModelSelect(binDir: string, instance: string, provider: string, providersYaml: string, cfgYaml: string, baseUrl: string, apiKey: string, modelsUrl: string, secretHelp: { reason: string; hint: string } | null): void {
+function runModelSelect(binDir: string, instance: string, provider: string, providersYaml: string, cfgYaml: string, baseUrl: string, apiKey: string, modelsUrl: string, secretHelp: { reason: string; hint: string } | null, runtime: CldProviderConfig): void {
   console.log(`=== Model select for instance: ${instance} (provider: ${provider}) ===`);
 
   let ids: string[] = [];
@@ -141,20 +145,32 @@ function runModelSelect(binDir: string, instance: string, provider: string, prov
 
   const live = fetchLiveModels(baseUrl, apiKey, modelsUrl);
   if (live.ok) {
-    ids = live.ids;
-    names = live.ids;
-    sourceLabel = `live ${live.source}-compatible API (${live.url})`;
     for (const m of live.models) liveById.set(m.id, m);
+    if (runtime.policy) {
+      const choices = cldModelChoices(live.ids, runtime.policy);
+      ids = choices.map((choice) => choice.id);
+      names = choices.map((choice) => choice.name);
+    } else {
+      ids = live.ids;
+      names = live.ids;
+    }
+    sourceLabel = `live ${live.source}-compatible API (${live.url})`;
   } else {
-    // `.models // {}` matters: a provider with no models: block yields null,
-    // and `null | keys` makes yq bail with "cannot get keys of !!null" - which
-    // used to reach the terminal as a bare, unattributed line.
-    names = yqGet(providersYaml, provider, ".models // {} | keys | .[]")
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    ids = names.map((n) => yqGetNested(providersYaml, provider, n, "") || yqGet(providersYaml, provider, `.models["${n}"]`));
-    sourceLabel = "static list in providers.yaml";
+    if (runtime.policy) {
+      const choices = cldModelChoices(Object.values(runtime.staticModels), runtime.policy);
+      ids = choices.map((choice) => choice.id);
+      names = choices.map((choice) => choice.name);
+    } else {
+      // `.models // {}` matters: a provider with no models: block yields null,
+      // and `null | keys` makes yq bail with "cannot get keys of !!null" - which
+      // used to reach the terminal as a bare, unattributed line.
+      names = yqGet(providersYaml, provider, ".models // {} | keys | .[]")
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      ids = names.map((n) => yqGetNested(providersYaml, provider, n, "") || yqGet(providersYaml, provider, `.models["${n}"]`));
+    }
+    sourceLabel = "static list in providers config";
     // Report the reason unconditionally. This was previously gated on
     // `if (apiKey)`, so the one case where the user most needs to be told -
     // no key, hence no live query at all - was the one case that stayed silent.
@@ -225,7 +241,10 @@ function runModelSelect(binDir: string, instance: string, provider: string, prov
   // rewrite -> default) lives in ts-lib/limits.ts and is shared with
   // pi-exts/pi-yaml-providers, so both surfaces record the same window for the
   // same id. See docs/design_model_limits_resolution.md.
-  const maxContextRefUrl = yqGet(providersYaml, provider, '.max_context_ref // ""');
+  //
+  // The normalized runtime supplies the legacy max_context_ref/default chain
+  // or v2 catalog_url, catalog_vendor, and prefer_catalog_id values.
+  const maxContextRefUrl = runtime.maxContextRefUrl;
   let contextRefCatalog: ContextRefCatalog | null = null;
   if (maxContextRefUrl) {
     const r = getContextRefSync(maxContextRefUrl, {});
@@ -247,13 +266,22 @@ function runModelSelect(binDir: string, instance: string, provider: string, prov
     table: limitsTable,
     provider,
     catalog: contextRefCatalog ?? undefined,
-    catalogVendor: yqGet(providersYaml, provider, '.max_context_vendor // ""') || undefined,
-    preferAlias: yqGet(providersYaml, provider, ".prefer_alias // false") === "true",
+    catalogVendor: runtime.catalogVendor,
+    preferAlias: runtime.preferAlias,
   };
   const resolveWindow = (id: string): number | undefined => {
-    // resolveModelLimits strips the client-side [1m] selector itself, and reads
-    // the live value we already have instead of re-deriving it here.
-    const live = liveById.get(id.replace(/(\[1m\])+$/i, "").trim()) ?? liveById.get(id);
+    const bareId = id.replace(/(\[1m\])+$/i, "").trim();
+    const live = liveById.get(bareId) ?? liveById.get(id);
+    if (runtime.policy) {
+      const rule = cldRuleForUpstream(runtime.policy, bareId);
+      const detailed = resolveModelLimitsDetailed(bareId, {
+        ...limitsOpts,
+        live: { context: live?.contextWindow, output: live?.maxTokens },
+        directOverride: { context: rule?.context_window, output: rule?.max_output_tokens },
+        catalogId: rule?.catalog_id,
+      });
+      return detailed.context.source === "fallback" ? undefined : detailed.context.value;
+    }
     const r = resolveModelLimits(id, {
       ...limitsOpts,
       live: { context: live?.contextWindow, output: live?.maxTokens },
@@ -331,19 +359,22 @@ function main(): void {
 
   requireYq();
 
-  if (!yqGet(instancesYaml, instance)) {
-    console.error(`ERROR: instance '${instance}' not found in ${instancesYaml}`);
+  let loadedRuntime: CldProviderConfig | undefined;
+  try {
+    loadedRuntime = loadCldProviderConfig(providersYaml, instancesYaml, instance);
+  } catch (error) {
+    console.error(`ERROR: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
   }
-
-  const provider = yqGet(instancesYaml, instance, ".provider_name // \"\"");
-  if (!yqGet(providersYaml, provider, ".base_url // \"\"")) {
-    console.error(`ERROR: provider '${provider}' (referenced by instance '${instance}') not found in ${providersYaml}`);
+  if (!loadedRuntime) {
+    console.error(`ERROR: instance '${instance}' or its provider was not found in ${instancesYaml} / ${providersYaml}`);
     process.exit(1);
   }
-  const baseUrl = yqGet(providersYaml, provider, ".base_url");
-  const modelsUrl = yqGet(providersYaml, provider, ".models_url // \"\"");
-  const secretId = yqGet(instancesYaml, instance, ".secret_key_name // \"\"");
+  const runtime = loadedRuntime!;
+  const provider = runtime.provider;
+  const baseUrl = runtime.baseUrl;
+  const modelsUrl = runtime.modelsUrl;
+  const secretId = runtime.secretId;
   // Soft fetch: don't fail here if the secret doesn't exist yet - modelselect
   // can still run (falling back to the static yaml list); only launch requires a key.
   const secret = getSecret(secretId);
@@ -355,13 +386,13 @@ function main(): void {
   const cfgYaml = path.join(binDir, `cld.${instance}.yaml`);
 
   if (parsed.rest[0] === "_modelselect") {
-    runModelSelect(binDir, instance, provider, providersYaml, cfgYaml, baseUrl, apiKey, modelsUrl, secretHelp);
+    runModelSelect(binDir, instance, provider, providersYaml, cfgYaml, baseUrl, apiKey, modelsUrl, secretHelp, runtime);
     return;
   }
 
   if (!existsSync(cfgYaml)) {
     console.log(`No model config found for provider '${provider}', running first-time setup...`);
-    runModelSelect(binDir, instance, provider, providersYaml, cfgYaml, baseUrl, apiKey, modelsUrl, secretHelp);
+    runModelSelect(binDir, instance, provider, providersYaml, cfgYaml, baseUrl, apiKey, modelsUrl, secretHelp, runtime);
   }
 
   if (!secret.ok) {
@@ -377,7 +408,7 @@ function main(): void {
   // ANTHROPIC_API_KEY set - auth may not work as expected" if it inherits the
   // other one from the ambient environment (e.g. ~/.claude/settings.json's
   // "env" block, a parent cld session, or a shell export).
-  const useAuthToken = yqGet(providersYaml, provider, ".secret_use_as_auth_token // false") === "true";
+  const useAuthToken = runtime.useAuthToken;
 
   const modelEnv: Record<string, string | undefined> = {};
   for (const v of MODEL_VARS) {

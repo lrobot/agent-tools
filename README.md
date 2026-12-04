@@ -13,11 +13,11 @@ agent-tools/
 ├── mise.toml             tasks: build-cld, setup-providers-link, setup-omp-ext
 ├── scripts/              task scripts (.sh POSIX half + .ps1 Windows half)
 ├── cld-ts/               cld launcher sources (core.ts compiled to a native binary)
-├── ts-lib/               shared helpers (lib.ts) + cross-machine yaml path resolvers
-├── cfg/                  (reserved; providers.yaml lives in pi-exts/pi-yaml-providers)
+├── ts-lib/               shared helpers, model limits, and pure v2 config normalization
+├── cfg/                  (reserved; provider configs live in pi-exts/pi-yaml-providers)
 └── pi-exts/
     ├── include-rule.ts   loaded via settings.json "extensions" (file path)
-    ├── pi-yaml-providers/ pi extension: yaml-defined providers (plain files, this repo)
+    ├── pi-yaml-providers/ pi extension: YAML/TOML-defined providers (plain files, this repo)
     ├── pi-antigravity/   GIT SUBTREE of github.com:Rahularya01/pi-antigravity (main)
     ├── pi-multi-account/ GIT SUBTREE of github.com:Sarrius/pi-multi-account (main)
     ├── pi-proxy-router/  GIT SUBTREE of github.com:leench/pi-proxy-router (master)
@@ -30,12 +30,147 @@ agent-tools/
 |---|---|
 | `~/.local/bin/cld(.exe)` | built launcher binary (build.ts output) |
 | `~/.local/bin/cld.*.yaml` | per-instance configs (cld resolves them relative to the binary) |
-| `~/.local/bin/providers.yaml` | symlink -> `pi-exts/pi-yaml-providers/providers.yaml` (setup-providers-link) |
-| `~/.agent_instances.yaml` | instance definitions, synced between machines via dotfiles |
+| `~/.local/bin/providers.{yaml,toml}` | symlink -> matching provider config in `pi-exts/pi-yaml-providers` |
+| `~/.agent_instances.{yaml,toml}` | instance definitions, synced between machines via dotfiles |
 
-Env overrides: `AGENT_PROVIDERS_YAML`, `AGENT_INSTANCES_YAML`, `AGENT_MODEL_LIMITS_YAML`
-(read by `resolveProvidersYaml()` / `resolveInstancesYaml()` / `resolveModelLimitsYaml()`
-in `ts-lib/lib.ts`).
+Generic env overrides: `AGENT_PROVIDERS_CONFIG`, `AGENT_INSTANCES_CONFIG`,
+`AGENT_MODEL_LIMITS_CONFIG`. Legacy `*_YAML` overrides remain supported. Without
+an override, exactly one of `.toml` / `.yaml` is discovered; if both exist, the
+loader reports an ambiguity instead of silently merging or choosing one.
+`AGENT_PROVIDER_CACHE_DIR` and `AGENT_SECRET_SCRIPT` provide isolated cache and
+secret-command overrides.
+
+The Pi YAML provider extension retrieves each instance's `secret_key_name` via
+`bash ~/.local/bin/secret.sh get <name>`. The command must write the token to
+stdout. Failed or empty lookups skip the instance and produce a warning; the
+extension no longer reads `~/.ssh/secret.yaml`. Reloading models retrieves the
+secret again.
+
+## providers.yaml shape
+
+Two kinds of keys, and the distinction matters when editing:
+
+- **Read by the code**: `name`, `base_url`, `base_url_v1`, `models_url`, `models`,
+  `max_context_ref`, `max_context_vendor`, `prefer_alias`,
+  `secret_use_as_auth_token`. Change one of these and behavior changes.
+- **`x-` prefixed**: documentation for a human, never parsed. Keeping them
+  prefixed makes it visible that editing them does nothing.
+
+A top-level `defaults:` block supplies `max_context_ref` to every provider that
+does not set its own; `max_context_ref: ""` on a provider opts it out. That is
+the whole inheritance mechanism on purpose - `base_url` is unique for 22 of 23
+providers, so a general `base:`/`<<: *anchor` scheme would carry one field
+while adding merge-order questions (and the two yaml paths disagree by default:
+the `yaml` package needs `{merge: true}` to expand a merge key at all, while
+`yq` expands it but warns on stderr on every invocation).
+
+## Provider config v2 (TOML or versioned YAML)
+
+V2 adds explicit per-instance wires, concise URL derivation, model visibility,
+true aliases, and independent context/output metadata. TOML is the recommended
+new syntax, but the same `version = 2` structure also works in YAML. Existing
+unversioned YAML stays on the legacy behavior path; provider and instance files
+must both be v2 when opting in.
+
+Start with the validated examples:
+
+- `pi-exts/pi-yaml-providers/providers.example.toml`
+- `pi-exts/pi-yaml-providers/instances.example.toml`
+- `pi-exts/pi-yaml-providers/model_limits.example.toml`
+
+A conventional provider needs only its root URL:
+
+```toml
+version = 2
+
+[providers.example]
+super_base_url = "https://api.example.com"
+
+[providers.example.models.fast]
+upstream = "vendor/gpt-5.2"
+wires = ["chat", "responses"]
+
+[providers.example.models."claude-sonnet-4-5"]
+wires = ["anthropic"]
+```
+
+This derives `models_url = https://api.example.com/v1/models`, Anthropic's root
+base URL, Chat/Responses base URLs ending in `/v1`, the default auth style, the
+provider display name, and the models.dev catalog URL. Explicit endpoint fields
+override only their own values. Deriving a URL never enables a wire by itself.
+
+Each API-key instance chooses its wires:
+
+```toml
+version = 2
+
+[instances.work]
+provider_name = "example"
+secret_key_name = "example-work"
+wires = ["anthropic", "chat", "responses"]
+
+[instances.work.models]
+include = ["fast", "claude-*"]
+exclude = ["*-2025-*", "text-embedding-*"]
+```
+
+- `chat` maps to `openai-completions`; `responses` maps to `openai-responses`.
+- `primary_wire` defaults to the first enabled wire and controls the short Pi
+  provider ID. Non-primary Chat uses `-openai`; Responses uses `-responses`.
+- `pi_profile` defaults to `["default"]`. A single-wire instance may omit
+  `wires`; `default_wires` can provide an explicit provider-level default.
+- Model rules default to visible, public name = table key, upstream = table key,
+  and the instance's effective wires. `wire_enabled` boolean-table syntax is
+  also accepted and normalized to the same wire set.
+- A custom table key such as `fast` is a true Pi alias. Native request payloads
+  still send the official `upstream` ID for all three protocols.
+- `cld` always requires the Anthropic wire for an instance; its picker displays
+  aliases but continues to persist official upstream model IDs.
+- Providers migrated from legacy YAML use `wire_selection = "legacy-model-name"`
+  to retain the old GPT/Codex-versus-Anthropic partition. Put it under
+  `[defaults]` to share it, or on one provider to override the default. To expose
+  Responses, add its provider endpoint and `supported_wires` entry, enable it on
+  the instance, and set explicit per-model `wires` such as `["chat", "responses"]`.
+  Alternatively, `wire_selection = "inherit"` opts into the normal inherited
+  multi-wire behavior.
+
+Use `/modelcatalog [instance]` to inspect public/upstream IDs, discovery source,
+effective wires, and visibility reasons. `/modelcontext [--missing] [instance]`
+shows context and output limits with independent per-field provenance for v2.
+`/modelreload [instance]` rereads config, refreshes models, and removes only
+stale registration IDs owned by this extension; invalid config leaves the last
+known-good registrations intact.
+
+For an actual unversioned legacy setup, use the dedicated compatibility
+migration. It preserves existing model-name grouping, primary IDs, endpoints,
+auth, filters, and official model IDs, and leaves Responses disabled:
+
+```bash
+cd pi-exts/pi-yaml-providers
+pnpm config:migrate:legacy          # dry run: print each instance's mapping
+pnpm config:migrate:legacy --write  # create providers/instances/limits TOML
+```
+
+The legacy migrator refuses overwrites. Validate the explicit TOML paths before
+moving the old files aside and linking the new provider config with
+`mise run setup-providers-link`. Keep the old YAML files in a backup until the
+new Pi and cld model listings have been checked.
+
+For an already versioned v2 YAML document, convert and verify TOML without
+overwriting an existing file:
+
+```bash
+cd pi-exts/pi-yaml-providers
+pnpm config:migrate providers /path/providers.yaml /path/providers.toml
+pnpm config:migrate instances /path/instances.yaml /path/instances.toml \
+  --providers /path/providers.toml
+# Later, verify normalized equivalence without rewriting:
+pnpm config:migrate providers /path/providers.yaml /path/providers.toml --check
+```
+
+The generic `config:migrate` command deliberately refuses to auto-convert
+unversioned legacy YAML; only `config:migrate:legacy` understands the legacy
+compatibility mapping.
 
 ## cld context-window detection
 
@@ -51,8 +186,8 @@ auto-compacts there. Full design + wire-capture evidence: `docs/design_cld_conte
 Platforms rename models, so an exact-id catalog lookup misses on any respelling
 and silently falls back to a 128000 placeholder - which makes a 1M-window model
 compact ~8x too early. `ts-lib/limits.ts` implements one ladder shared by cld
-and the pi extension, and `model_limits.yaml` (next to `providers.yaml`) is the
-human-owned authority in front of it:
+and the pi extension, and `model_limits.{yaml,toml}` (next to the provider
+config) is the human-owned authority in front of it:
 
 | # | stage | source |
 |---|---|---|
@@ -68,11 +203,12 @@ human-owned authority in front of it:
 `<vendor>/<id>` pins one models.dev subtree for platform-specific numbers.
 `/modelcontext` prints every model with the source of its value (`~` = guessed
 from the id, `!` = placeholder) so a wrong window is visible instead of being
-felt as "compaction is acting weird today". The annotated reference is
-`pi-exts/pi-yaml-providers/model_limits.example.yaml`; the live table beside it
-(`model_limits.yaml`) starts minimal and grows as `/modelcontext --missing`
-points at real ids. Design and the measurements behind each stage:
-`docs/design_model_limits_resolution.md`.
+felt as "compaction is acting weird today". V2 resolves context and output
+independently and reports each field's own source. The annotated references are
+`pi-exts/pi-yaml-providers/model_limits.example.yaml` and
+`model_limits.example.toml`; the live table beside them starts minimal and
+grows as `/modelcontext --missing` points at real ids. Design and the
+measurements behind each stage: `docs/design_model_limits_resolution.md`.
 
 ## Git subtrees
 
@@ -144,7 +280,7 @@ fork branch contains just the extension's own history + your changes.
 
 ```bash
 mise install          # tools + postinstall-all hook:
-                      # builds cld into ~/.local/bin, links providers.yaml,
+                      # builds cld into ~/.local/bin, links provider config,
                       # links the extension into oh-my-pi
 # pi: register the extensions (settings.json is per-machine)
 pi install <clone-path>/pi-exts/pi-antigravity

@@ -20,18 +20,52 @@ import path from "path";
 // ── Cross-machine config locations ────────────────────────────────────────
 // Both resolvers avoid machine-specific absolute paths so the same code runs
 // on any machine (mac/Linux today, Windows later):
-//  - instances yaml is a home-dir dotfile, synced between machines as part of
+//  - instance config is a home-dir dotfile, synced between machines as part of
 //    the personal dotfiles (same path everywhere via os.homedir()).
-//  - providers yaml lives in this repo (pi-exts/pi-yaml-providers/providers.yaml);
+//  - provider config lives in this repo (pi-exts/pi-yaml-providers);
 //    the repo may be cloned anywhere per machine, so the resolved path is a
-//    stable per-machine symlink ~/.local/bin/providers.yaml -> <repo>/...,
-//    created by the setup-providers-link mise task. An env var overrides both.
+//    stable per-machine YAML/TOML symlink created by setup-providers-link.
+function resolveStructuredConfigPath(
+  genericOverride: string | undefined,
+  legacyOverride: string | undefined,
+  stem: string,
+): string {
+  if (genericOverride) return genericOverride;
+  if (legacyOverride) return legacyOverride;
+  const toml = `${stem}.toml`;
+  const yaml = `${stem}.yaml`;
+  const hasToml = existsSync(toml);
+  const hasYaml = existsSync(yaml);
+  if (hasToml && hasYaml) {
+    throw new Error(
+      `ambiguous configuration: both ${toml} and ${yaml} exist; set an explicit config path or remove one`,
+    );
+  }
+  return hasToml ? toml : yaml;
+}
+
+export function resolveInstancesConfig(): string {
+  return resolveStructuredConfigPath(
+    process.env.AGENT_INSTANCES_CONFIG,
+    process.env.AGENT_INSTANCES_YAML,
+    path.join(homedir(), ".agent_instances"),
+  );
+}
+
 export function resolveInstancesYaml(): string {
-  return process.env.AGENT_INSTANCES_YAML || path.join(homedir(), ".agent_instances.yaml");
+  return resolveInstancesConfig();
+}
+
+export function resolveProvidersConfig(): string {
+  return resolveStructuredConfigPath(
+    process.env.AGENT_PROVIDERS_CONFIG,
+    process.env.AGENT_PROVIDERS_YAML,
+    path.join(homedir(), ".local", "bin", "providers"),
+  );
 }
 
 export function resolveProvidersYaml(): string {
-  return process.env.AGENT_PROVIDERS_YAML || path.join(homedir(), ".local", "bin", "providers.yaml");
+  return resolveProvidersConfig();
 }
 
 export const MODEL_VARS = [
@@ -108,9 +142,13 @@ export function requireYq(): void {
 // yq(file, expr, env): runs `yq -r <expr> <file>` with extra env vars set,
 // so untrusted keys (instance/provider names) are passed via strenv(NAME)
 // instead of spliced into the expression string.
+function yqFormatArgs(file: string): string[] {
+  return path.extname(file).toLowerCase() === ".toml" ? ["-p=toml"] : [];
+}
+
 export function yq(file: string, expr: string, extraEnv: Record<string, string> = {}): string {
   try {
-    const out = execFileSync("yq", ["-r", expr, file], {
+    const out = execFileSync("yq", [...yqFormatArgs(file), "-r", expr, file], {
       encoding: "utf8",
       env: { ...process.env, ...extraEnv },
       // execFileSync leaves stderr on the parent's by default, so a yq
@@ -133,8 +171,8 @@ export function yqGet(file: string, key: string, subpath = ""): string {
   return yq(file, expr, { K: key });
 }
 
-// yqToJson(file): the whole document as JSON text. cld resolves every yaml
-// through yq rather than bundling a yaml parser into the standalone binary
+// yqToJson(file): the whole document as JSON text. cld resolves YAML/TOML
+// through yq rather than bundling a parser into the standalone binary
 // (which must build with zero node_modules - see cld-ts/build.ts), so this is
 // how ts-lib/limits.ts's pluggable parser is satisfied for cld. Empty file or
 // missing yq yields "{}" so callers can always JSON.parse the result.
@@ -144,7 +182,7 @@ export function yqGet(file: string, key: string, subpath = ""): string {
 export function yqToJson(file: string): string {
   if (!existsSync(file)) return "{}";
   try {
-    const out = execFileSync("yq", ["-o=json", ".", file], {
+    const out = execFileSync("yq", [...yqFormatArgs(file), "-o=json", ".", file], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
@@ -163,6 +201,41 @@ export function yqGetNested(file: string, key1: string, key2: string, subpath = 
 export function yqKeys(file: string): string[] {
   const out = yq(file, "keys | .[]");
   return out ? out.split("\n").map((s) => s.trim()).filter(Boolean) : [];
+}
+
+// ── providers.yaml `defaults:` resolution ────────────────────────────────
+// providers.yaml may carry a top-level `defaults:` block holding values every
+// provider shares. Exactly one key is recognised today, `max_context_ref`,
+// because it is the only field that is genuinely identical across providers
+// (9 of 23 point at the same models.dev URL). This is deliberately NOT a
+// general inheritance mechanism - see the comment above the block in
+// providers.yaml for why a `base:`/`<<: *anchor` scheme was rejected.
+//
+// An EMPTY STRING is a real value here, not "unset": a provider that wants to
+// opt out of the shared catalog writes `max_context_ref: ""` and gets no
+// catalog at all. Hence hasOwnProperty rather than a truthiness test.
+export const PROVIDER_DEFAULTS_KEY = "max_context_ref";
+
+export function resolveProviderDefault(
+  defaults: Record<string, unknown> | undefined,
+  provider: Record<string, unknown> | undefined,
+): string | undefined {
+  const own = provider ?? {};
+  const value = Object.prototype.hasOwnProperty.call(own, PROVIDER_DEFAULTS_KEY)
+    ? own[PROVIDER_DEFAULTS_KEY]
+    : defaults?.[PROVIDER_DEFAULTS_KEY];
+  return typeof value === "string" ? value : undefined;
+}
+
+// Same rule expressed for cld, which has no yaml parser (the standalone binary
+// builds with zero node_modules) and reads everything through yq. Spelled as
+// yq's own `has()` so "the key is present but empty" stays distinguishable from
+// "the key is absent" - `// ""` alone would collapse both and make it
+// impossible to opt out of a default.
+export function yqProviderDefault(file: string, provider: string, key = PROVIDER_DEFAULTS_KEY): string {
+  const hasOwn = yq(file, ".[strenv(K)] | has(strenv(F))", { K: provider, F: key }).trim() === "true";
+  if (hasOwn) return yq(file, ".[strenv(K)][strenv(F)] // \"\"", { K: provider, F: key });
+  return yq(file, ".defaults[strenv(F)] // \"\"", { F: key });
 }
 
 // ── secret.sh (same contract on every platform - cld.ps1 already shells
@@ -518,19 +591,26 @@ export function parseContextRefCatalog(body: string): ContextRefCatalog {
   return byModel;
 }
 
-// ── model_limits.yaml path (the human-owned alias/override table) ────────
+// ── model_limits.{yaml,toml} path (human-owned alias/override table) ─────
 // Sits next to providers.yaml, reached through the same per-machine symlink,
 // so plain dirname() on the unresolved path would land in ~/.local/bin. Same
 // realpath treatment as CONFIG_YAML in pi-exts/pi-yaml-providers/index.ts,
 // with the raw path as the fallback when the symlink target is missing.
-export function resolveModelLimitsYaml(providersYaml?: string): string {
-  if (process.env.AGENT_MODEL_LIMITS_YAML) return process.env.AGENT_MODEL_LIMITS_YAML;
+export function resolveModelLimitsConfig(providersYaml?: string): string {
   const raw = providersYaml ?? resolveProvidersYaml();
   let resolved = raw;
   try {
     resolved = realpathSync(raw);
   } catch {}
-  return path.join(path.dirname(resolved), "model_limits.yaml");
+  return resolveStructuredConfigPath(
+    process.env.AGENT_MODEL_LIMITS_CONFIG,
+    process.env.AGENT_MODEL_LIMITS_YAML,
+    path.join(path.dirname(resolved), "model_limits"),
+  );
+}
+
+export function resolveModelLimitsYaml(providersYaml?: string): string {
+  return resolveModelLimitsConfig(providersYaml);
 }
 
 function mode(values: number[]): number | undefined {

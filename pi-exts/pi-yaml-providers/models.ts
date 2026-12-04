@@ -21,6 +21,7 @@ export interface GetModelIdsOptions {
 
 export interface GetModelIdsResult {
   models: LiveModel[];
+  source: "live" | "cache" | "stale-cache" | "static" | "none";
   warning?: string;
 }
 
@@ -38,18 +39,19 @@ export async function getModelIds(
 
   const cached = readCache(options.cacheDir, instanceName);
   if (!force && cached && isFresh(cached, ttlMs, now)) {
-    return { models: cached.models };
+    return { models: cached.models, source: "cache" };
   }
 
   const result = await fetchFn(baseUrl, apiKey, modelsUrlOverride ?? "");
   if (result.ok) {
     writeCache(options.cacheDir, instanceName, result.models);
-    return { models: result.models };
+    return { models: result.models, source: "live" };
   }
 
   if (cached) {
     return {
       models: cached.models,
+      source: "stale-cache",
       warning: `${instanceName}: live fetch failed (${result.error}), using stale cache from ${new Date(cached.fetchedAt).toISOString()}`,
     };
   }
@@ -58,9 +60,14 @@ export async function getModelIds(
   if (staticIds.length > 0) {
     return {
       models: staticIds.map((id) => ({ id })),
+      source: "static",
       warning: `${instanceName}: live fetch failed (${result.error}), using static models: list from providers.yaml`,
     };
   }
 
-  return { models: [], warning: `${instanceName}: live fetch failed (${result.error}), no cache and no static models: list available` };
+  return {
+    models: [],
+    source: "none",
+    warning: `${instanceName}: live fetch failed (${result.error}), no cache and no static models: list available`,
+  };
 }

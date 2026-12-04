@@ -4,7 +4,7 @@
 // these cases fail if the file stops parsing, if a key it uses is not one the
 // loader knows, or if the alias direction in it is reversed.
 import { test, expect } from "bun:test";
-import { readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import path from "path";
 import { parse as parseYaml } from "yaml";
 import {
@@ -14,6 +14,7 @@ import {
   resolveModelLimits,
   rewriteId,
 } from "../../ts-lib/limits";
+import { loadV2Providers } from "./v2-config";
 import type { ContextRefCatalog } from "../../ts-lib/lib";
 
 const EXAMPLE = path.join(import.meta.dir, "model_limits.example.yaml");
@@ -30,10 +31,14 @@ test("the shipped example parses with no warnings", () => {
   expect(t.global.rewrite?.length).toBeGreaterThan(0);
 });
 
-test("every provider key in the example exists in providers.yaml", () => {
+test("every provider key in the example exists in the live provider config", () => {
   const t = exampleTable();
-  const providers = parseYaml(readFileSync(path.join(import.meta.dir, "providers.yaml"), "utf8")) ?? {};
-  const unknown = Object.keys(t.byProvider).filter((p) => !(p in providers));
+  const tomlPath = path.join(import.meta.dir, "providers.toml");
+  const yamlPath = path.join(import.meta.dir, "providers.yaml");
+  const providerNames = existsSync(tomlPath)
+    ? Object.keys(loadV2Providers(tomlPath).providers)
+    : Object.keys(parseYaml(readFileSync(yamlPath, "utf8")) ?? {});
+  const unknown = Object.keys(t.byProvider).filter((provider) => !providerNames.includes(provider));
   // A typo'd provider name would silently do nothing at runtime, so it is
   // caught here instead.
   expect(unknown).toEqual([]);

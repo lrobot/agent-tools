@@ -8,14 +8,30 @@
 # Uses a directory-style junction target equivalent for a single file: on
 # Windows a file symlink is created (developer mode or admin allows this);
 # when symlinks are unavailable, fall back to copying the file (stale-copy
-# caveat: re-run this task after editing providers.yaml). Override with the
-# AGENT_PROVIDERS_YAML env var (read by ts-lib/lib.ts resolveProvidersYaml).
+# caveat: re-run this task after editing providers.yaml). Override with
+# AGENT_PROVIDERS_CONFIG (generic) or AGENT_PROVIDERS_YAML (legacy).
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$src = Join-Path $repoRoot 'pi-exts\pi-yaml-providers\providers.yaml'
+$configDir = Join-Path $repoRoot 'pi-exts\pi-yaml-providers'
+$tomlSrc = Join-Path $configDir 'providers.toml'
+$yamlSrc = Join-Path $configDir 'providers.yaml'
 $destDir = Join-Path $HOME '.local\bin'
-$dest = Join-Path $destDir 'providers.yaml'
+if ((Test-Path $tomlSrc) -and (Test-Path $yamlSrc)) {
+    Write-Error "Both $tomlSrc and $yamlSrc exist; select one explicitly with AGENT_PROVIDERS_CONFIG."
+}
+if (Test-Path $tomlSrc) {
+    $src = $tomlSrc
+    $dest = Join-Path $destDir 'providers.toml'
+    $otherDest = Join-Path $destDir 'providers.yaml'
+} else {
+    $src = $yamlSrc
+    $dest = Join-Path $destDir 'providers.yaml'
+    $otherDest = Join-Path $destDir 'providers.toml'
+}
+if (Test-Path $otherDest) {
+    Write-Error "$otherDest would make YAML/TOML discovery ambiguous. Move it aside or set AGENT_PROVIDERS_CONFIG explicitly."
+}
 
 New-Item -ItemType Directory -Force $destDir | Out-Null
 
@@ -25,7 +41,7 @@ if (Test-Path $dest) {
         Write-Output "$dest already linked"
         exit 0
     }
-    Write-Error "$dest exists and is not the expected symlink to $src. Remove it or set AGENT_PROVIDERS_YAML to override."
+    Write-Error "$dest exists and is not the expected symlink to $src. Remove it or set AGENT_PROVIDERS_CONFIG to override."
 }
 
 try {

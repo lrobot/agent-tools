@@ -1,0 +1,23 @@
+# Optional companion to providers.toml. Direct per-model context_window,
+# max_output_tokens, and catalog_id fields usually make extra entries unnecessary.
+
+[global]
+
+[[global.rewrite]]
+pattern = "\\[1m\\]$"
+to = ""
+
+[[global.rewrite]]
+pattern = "-(thinking|reasoning|nothinking|highspeed|fast)$"
+to = ""
+
+[example.default_limits]
+context = 262144
+output = 65536
+
+[example.overrides."private-model"]
+context = 200000
+output = 8192
+
+[example.alias]
+"gateway/model-spelling" = "vendor/catalog-model-id"

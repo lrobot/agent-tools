@@ -1,5 +1,6 @@
 import { readFileSync } from "fs";
 import { parse } from "yaml";
+import { resolveProviderDefault } from "../../ts-lib/lib";
 
 export interface ProviderEntry {
   name?: string;
@@ -94,19 +95,50 @@ export function isInstanceInProfile(
   return profiles.includes(activeProfile) || profiles.includes("*");
 }
 
-export interface SecretEntry {
-  secret: string;
+// providers.yaml top-level `defaults:` block. Exactly one key is recognised -
+// see resolveProviderDefault in ts-lib/lib.ts for why this is not a general
+// inheritance mechanism.
+export interface ProviderDefaults {
+  max_context_ref?: string;
 }
 
+export interface ProvidersConfig {
+  defaults: ProviderDefaults;
+  providers: Record<string, ProviderEntry>;
+}
+
+// `defaults` is a reserved top-level key, not a provider, so it is stripped
+// out here: everything downstream (including `/modelcontext`) treats
+// loadProviders' result as "provider name -> entry", and a provider literally
+// named `defaults` would otherwise be registered as an instance target.
+export function loadProvidersConfig(filePath: string): ProvidersConfig {
+  const raw: Record<string, any> = parse(readFileSync(filePath, "utf8")) ?? {};
+  const defaults: ProviderDefaults = {};
+  const providers: Record<string, ProviderEntry> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === "defaults") {
+      if (typeof value?.max_context_ref === "string") defaults.max_context_ref = value.max_context_ref;
+    } else {
+      providers[key] = value as ProviderEntry;
+    }
+  }
+  return { defaults, providers };
+}
+
+// Convenience view that applies `defaults` to every provider, so callers keep
+// reading `provider.max_context_ref` and do not need to know where the value
+// came from. An explicit `max_context_ref: ""` survives as "" (opted out);
+// resolveProviderDefault's hasOwnProperty check is what makes that possible.
 export function loadProviders(filePath: string): Record<string, ProviderEntry> {
-  return parse(readFileSync(filePath, "utf8")) ?? {};
+  const { defaults, providers } = loadProvidersConfig(filePath);
+  for (const entry of Object.values(providers)) {
+    const resolved = resolveProviderDefault(defaults as Record<string, unknown>, entry as unknown as Record<string, unknown>);
+    if (resolved !== undefined) entry.max_context_ref = resolved;
+  }
+  return providers;
 }
 
 export function loadInstances(filePath: string): Record<string, InstanceEntry> {
-  return parse(readFileSync(filePath, "utf8")) ?? {};
-}
-
-export function loadSecrets(filePath: string): Record<string, SecretEntry> {
   return parse(readFileSync(filePath, "utf8")) ?? {};
 }
 
@@ -126,4 +158,16 @@ export function inferApi(baseUrl: string): "anthropic-messages" | "openai-comple
 // Cross-machine yaml path resolvers live in ts-lib/lib.ts; re-exported here
 // so index.ts (pi's extension entry point) never runtime-imports from
 // ../../ts-lib/lib directly - see the comment in contextRef.ts.
-export { resolveInstancesYaml, resolveModelLimitsYaml, resolveProvidersYaml } from "../../ts-lib/lib";
+export {
+  resolveInstancesConfig,
+  resolveInstancesYaml,
+  resolveModelLimitsConfig,
+  resolveModelLimitsYaml,
+  resolveProvidersConfig,
+  resolveProvidersYaml,
+} from "../../ts-lib/lib";
+
+// The `defaults:` resolution rule is shared with cld (which expresses it in yq
+// instead), so it lives in ts-lib and is re-exported from here for the same
+// reason as the path resolvers above.
+export { resolveProviderDefault } from "../../ts-lib/lib";

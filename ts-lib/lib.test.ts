@@ -362,3 +362,24 @@ test("resolveClaudeContextWindow keeps a user-tagged [1m] and emits no env for a
     appended1m: false,
   });
 });
+
+// ── providers.yaml defaults (resolveProviderDefault) ─────────────────────
+import { resolveProviderDefault } from "./lib";
+
+test("resolveProviderDefault prefers the provider's own key over the shared default", () => {
+  const defaults = { max_context_ref: "https://shared" };
+  expect(resolveProviderDefault(defaults, { max_context_ref: "https://own" })).toBe("https://own");
+  expect(resolveProviderDefault(defaults, {})).toBe("https://shared");
+});
+
+test("resolveProviderDefault treats an empty string as an explicit opt-out", () => {
+  // Truthiness would collapse "" into "unset" and silently restore the default,
+  // so the provider could never turn the shared catalog off.
+  expect(resolveProviderDefault({ max_context_ref: "https://shared" }, { max_context_ref: "" })).toBe("");
+});
+
+test("resolveProviderDefault returns undefined when nothing sets it", () => {
+  expect(resolveProviderDefault(undefined, undefined)).toBeUndefined();
+  expect(resolveProviderDefault({}, {})).toBeUndefined();
+  expect(resolveProviderDefault({ max_context_ref: 42 as any }, {})).toBeUndefined();
+});

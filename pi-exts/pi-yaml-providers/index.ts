@@ -6,7 +6,6 @@ import {
   isInstanceInProfile,
   loadInstances,
   loadProviders,
-  loadSecrets,
   resolveInstancesYaml,
   resolveModelLimitsYaml,
   resolveProvidersYaml,
@@ -18,6 +17,7 @@ import {
   type ProviderEntry,
 } from "./config";
 import { getModelIds } from "./models";
+import { getSecret } from "./secrets";
 import {
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_MAX_TOKENS,
@@ -32,19 +32,27 @@ import {
 // resolver - safe even though index.ts must not RUNTIME-import from
 // ../../ts-lib/lib directly (see the comment in contextRef.ts).
 import type { ContextRefCatalog, LiveModel } from "../../ts-lib/lib";
+import {
+  loadV2Instances,
+  loadV2Providers,
+  readConfigVersion,
+  structuredParserForFile,
+  type V2Instance,
+  type V2Provider,
+} from "./v2-config";
+import {
+  buildV2ProviderConfig,
+  type V2CatalogRow,
+  type V2ResolvedRow,
+} from "./v2-provider";
 
-// Cross-machine config locations (see ts-lib/lib.ts resolve*Yaml for the full
-// rationale): instances is a home-dir dotfile synced via dotfiles; providers
-// lives in this repo and is reached through a per-machine symlink
-// ~/.local/bin/providers.yaml -> <repo>/pi-exts/yaml-providers/providers.yaml
-// created by the setup-providers-link mise task.
-const CACHE_DIR = path.join(os.homedir(), ".cache", "yaml-providers");
-// realpathSync: providers.yaml is reached through a per-machine symlink
-// (~/.local/bin/providers.yaml -> <repo>/pi-exts/yaml-providers/providers.yaml);
-// dirname() of the unresolved symlink path would point CONFIG_YAML at
-// ~/.local/bin/config.yaml instead of the repo dir. Falls back to the raw
-// path when the symlink target is missing.
-const PROVIDERS_YAML = (() => {
+// Cross-machine config locations: instances live in a home-dir dotfile;
+// providers live in this repo and are reached through a per-machine YAML/TOML
+// symlink created by setup-providers-link.
+const CACHE_DIR = process.env.AGENT_PROVIDER_CACHE_DIR || path.join(os.homedir(), ".cache", "yaml-providers");
+// realpathSync keeps companion files beside the repo config rather than beside
+// its ~/.local/bin symlink. Fall back to the raw path when it is missing.
+const PROVIDERS_CONFIG = (() => {
   const p = resolveProvidersYaml();
   try {
     return realpathSync(p);
@@ -52,11 +60,9 @@ const PROVIDERS_YAML = (() => {
     return p;
   }
 })();
-// Global optional exclude list (exclude_models: exact ids), resolved relative
-// to providers.yaml so it lands in the same repo dir on every machine.
-const CONFIG_YAML = path.join(path.dirname(PROVIDERS_YAML), "config.yaml");
-const INSTANCES_YAML = resolveInstancesYaml();
-const SECRETS_YAML = path.join(os.homedir(), ".ssh", "secret.yaml");
+// Legacy global excludes remain in config.yaml beside the provider config.
+const CONFIG_YAML = path.join(path.dirname(PROVIDERS_CONFIG), "config.yaml");
+const INSTANCES_CONFIG = resolveInstancesYaml();
 const TTL_MS = 24 * 60 * 60 * 1000;
 
 type ModelConfig = ReturnType<typeof toModelConfigs>[number];
@@ -156,26 +162,41 @@ interface BuildResult {
   registrations?: Array<{ id: string; config: Record<string, unknown> }>;
   // Per-model resolution detail for `modelcontext`; kept out of the registered
   // config (pi only needs the numbers).
-  resolved?: Array<ResolveAllResult & { instance: string }>;
+  resolved?: Array<(ResolveAllResult & { instance: string }) | V2ResolvedRow>;
+  catalog?: V2CatalogRow[];
 }
+
+type ResolvedRow = NonNullable<BuildResult["resolved"]>[number];
+
+type RuntimeConfig = ({
+  version: 1;
+  providers: Record<string, ProviderEntry>;
+  instances: Record<string, InstanceEntry>;
+} | {
+  version: 2;
+  providers: Record<string, V2Provider>;
+  instances: Record<string, V2Instance>;
+}) & {
+  globalExcludes: string[];
+  limitsTable: ModelLimitsTable;
+};
 
 async function buildProviderConfig(
   instanceName: string,
   inst: InstanceEntry,
   providers: Record<string, ProviderEntry>,
-  secrets: Record<string, { secret: string }>,
   opts?: { force?: boolean; globalExcludes?: string[]; limitsTable?: ModelLimitsTable },
 ): Promise<BuildResult> {
   const provider = providers[inst.provider_name];
   if (!provider) return { warning: `instance ${instanceName}: unknown provider ${inst.provider_name}` };
 
-  const secretEntry = secrets[inst.secret_key_name];
-  if (!secretEntry?.secret) return { warning: `instance ${instanceName}: no secret for ${inst.secret_key_name}` };
+  const secret = getSecret(inst.secret_key_name);
+  if (!secret.ok) return { warning: `instance ${instanceName}: could not retrieve secret for ${inst.secret_key_name || "(unset)"}` };
 
   // Detect first, static models: block (if any) is only the fallback when
   // live detection (fresh cache or fetch) comes back empty - mirrors
   // cld-ts/core.ts's runModelSelect. See design_pi_extension.md §4.
-  const r = await getModelIds(instanceName, provider.base_url, provider.models_url, secretEntry.secret, {
+  const r = await getModelIds(instanceName, provider.base_url, provider.models_url, secret.value, {
     cacheDir: CACHE_DIR,
     ttlMs: TTL_MS,
     force: opts?.force,
@@ -235,7 +256,7 @@ async function buildProviderConfig(
     config: {
       name: provider.name ?? instanceName,
       baseUrl,
-      apiKey: secretEntry.secret,
+      apiKey: secret.value,
       api,
       authHeader: !!provider.secret_use_as_auth_token && api === "anthropic-messages",
       models: groupModels,
@@ -256,120 +277,260 @@ function registerResult(pi: any, result: BuildResult) {
 }
 
 export default async function (pi: any) {
-  const providers = loadProviders(PROVIDERS_YAML);
-  const instances = loadInstances(INSTANCES_YAML);
-  const secrets = loadSecrets(SECRETS_YAML);
-  const globalExcludes = loadExcludeModels(CONFIG_YAML);
-  const limitsTable = loadModelLimitsTable(resolveModelLimitsYaml(), parseYaml);
-  const warnings: string[] = [...limitsTable.warnings];
+  const lastResolved = new Map<string, ResolvedRow[]>();
+  const lastCatalog = new Map<string, V2CatalogRow[]>();
+  const ownedRegistrations = new Map<string, Set<string>>();
+  let warnings: string[] = [];
 
-  // Kept so `modelcontext` can reprint the last resolution without another
-  // round of fetches (the numbers are already decided by registration time).
-  const lastResolved = new Map<string, ResolveAllResult[]>();
-  const record = (name: string, result: BuildResult) => {
-    if (result.resolved) lastResolved.set(name, result.resolved);
+  const loadRuntimeConfig = (): RuntimeConfig => {
+    const providerVersion = readConfigVersion(PROVIDERS_CONFIG);
+    const instanceVersion = readConfigVersion(INSTANCES_CONFIG);
+    if (providerVersion !== instanceVersion) {
+      throw new Error(
+        `provider/instance config versions must match (providers=v${providerVersion}, instances=v${instanceVersion})`,
+      );
+    }
+    const limitsPath = resolveModelLimitsYaml(PROVIDERS_CONFIG);
+    const shared = {
+      globalExcludes: loadExcludeModels(CONFIG_YAML),
+      limitsTable: loadModelLimitsTable(limitsPath, structuredParserForFile(limitsPath)),
+    };
+    if (providerVersion === 2) {
+      const providers = loadV2Providers(PROVIDERS_CONFIG).providers;
+      const instances = loadV2Instances(INSTANCES_CONFIG, providers).instances;
+      return { version: 2, providers, instances, ...shared };
+    }
+    return {
+      version: 1,
+      providers: loadProviders(PROVIDERS_CONFIG),
+      instances: loadInstances(INSTANCES_CONFIG),
+      ...shared,
+    };
   };
 
-  await Promise.all(
-    Object.entries(instances).map(async ([name, inst]) => {
-      if (!isInstanceInProfile(inst)) return;
-      const result = await buildProviderConfig(name, inst, providers, secrets, { globalExcludes, limitsTable });
-      if (result.warning) warnings.push(result.warning);
-      record(name, result);
-      registerResult(pi, result);
-    }),
-  );
+  const isActive = (config: RuntimeConfig, name: string) =>
+    isInstanceInProfile(config.instances[name] as InstanceEntry);
 
-  if (warnings.length) {
-    pi.on("session_start", (_event: unknown, ctx: any) => {
-      for (const w of warnings) ctx.ui.notify(w, "warning");
+  const buildRuntimeResult = async (
+    config: RuntimeConfig,
+    name: string,
+    force = false,
+  ): Promise<BuildResult> => {
+    if (config.version === 2) {
+      const inst = config.instances[name];
+      const provider = config.providers[inst.provider_name];
+      if (!provider) return { warning: `instance ${name}: unknown provider ${inst.provider_name}` };
+      return buildV2ProviderConfig(name, inst, provider, {
+        cacheDir: CACHE_DIR,
+        force,
+        globalExcludes: config.globalExcludes,
+        limitsTable: config.limitsTable,
+        reservedProviderId: RESERVED_PROVIDER_IDS.has(name),
+      });
+    }
+    return buildProviderConfig(name, config.instances[name], config.providers, {
+      force,
+      globalExcludes: config.globalExcludes,
+      limitsTable: config.limitsTable,
     });
-  }
+  };
+
+  const record = (name: string, result: BuildResult) => {
+    if (result.resolved) lastResolved.set(name, result.resolved);
+    else lastResolved.delete(name);
+    if (result.catalog) lastCatalog.set(name, result.catalog);
+    else lastCatalog.delete(name);
+  };
+
+  const unregister = (id: string) => {
+    if (typeof pi.unregisterProvider === "function") pi.unregisterProvider(id);
+  };
+
+  const applyConfig = async (
+    next: RuntimeConfig,
+    opts: { force?: boolean; only?: string; initial?: boolean } = {},
+  ) => {
+    const activeNames = Object.keys(next.instances).filter((name) => isActive(next, name));
+    if (opts.only && !activeNames.includes(opts.only)) {
+      throw new Error(`unknown or inactive instance ${opts.only}`);
+    }
+    const targets = opts.only ? [opts.only] : activeNames;
+
+    // Build every target before mutating the active registry. A reload failure
+    // therefore leaves the last known-good providers and model list intact.
+    const results = await Promise.all(
+      targets.map(async (name) => ({ name, result: await buildRuntimeResult(next, name, opts.force) })),
+    );
+    if (!opts.initial) {
+      const failed = results.find(({ result }) => result.registrations === undefined);
+      if (failed) throw new Error(`${failed.name}: ${failed.result.warning ?? "provider build failed"}`);
+    }
+
+    if (!opts.only) {
+      const targetSet = new Set(targets);
+      for (const [name, ids] of ownedRegistrations) {
+        if (targetSet.has(name)) continue;
+        for (const id of ids) unregister(id);
+        ownedRegistrations.delete(name);
+        lastResolved.delete(name);
+        lastCatalog.delete(name);
+      }
+    }
+
+    const buildWarnings: string[] = [];
+    let modelEntries = 0;
+    let registrationCount = 0;
+    for (const { name, result } of results) {
+      if (result.warning) buildWarnings.push(result.warning);
+      if (result.registrations === undefined) continue;
+      const nextIds = new Set(result.registrations.map((registration) => registration.id));
+      for (const id of ownedRegistrations.get(name) ?? []) {
+        if (!nextIds.has(id)) unregister(id);
+      }
+      registerResult(pi, result);
+      ownedRegistrations.set(name, nextIds);
+      record(name, result);
+      registrationCount += result.registrations.length;
+      for (const registration of result.registrations) {
+        modelEntries += (registration.config.models as unknown[] | undefined)?.length ?? 0;
+      }
+    }
+
+    if (!opts.only) warnings = [...next.limitsTable.warnings];
+    warnings.push(...buildWarnings);
+    warnings = [...new Set(warnings)];
+    return { registrationCount, modelEntries, warnings: buildWarnings };
+  };
+
+  let config = loadRuntimeConfig();
+  warnings = [...config.limitsTable.warnings];
+  await applyConfig(config, { initial: true });
+
+  pi.on("session_start", (_event: unknown, ctx: any) => {
+    for (const warning of warnings) ctx.ui.notify(warning, "warning");
+  });
 
   pi.registerCommand("modelreload", {
-    description: "Force-refresh live model lists for yaml providers, bypassing the cache",
+    description: "Reload provider config and force-refresh models, removing stale owned registrations",
     handler: async (args: string, ctx: any) => {
-      const activeTargets = Object.keys(instances).filter((name) => isInstanceInProfile(instances[name]));
-      const targets = args.trim() ? [args.trim()] : activeTargets;
-      for (const name of targets) {
-        if (!instances[name] || !isInstanceInProfile(instances[name])) {
-          ctx.ui.notify(`modelreload: unknown or inactive instance ${name}`, "warning");
-          continue;
-        }
-        const result = await buildProviderConfig(name, instances[name], providers, secrets, {
-          force: true,
-          globalExcludes,
-          limitsTable,
-        });
-        if (result.warning) {
-          ctx.ui.notify(`modelreload ${name}: ${result.warning}`, "warning");
-        }
-        record(name, result);
-        if (result.registrations?.length) {
-          registerResult(pi, result);
-          const count = result.registrations.reduce((sum, registration) => {
-            return sum + ((registration.config.models as unknown[] | undefined)?.length ?? 0);
-          }, 0);
-          ctx.ui.notify(`modelreload ${name}: ok (${count} models)`, "info");
-        }
+      const only = args.trim() || undefined;
+      try {
+        const next = loadRuntimeConfig();
+        const result = await applyConfig(next, { force: true, only });
+        config = next;
+        for (const warning of result.warnings) ctx.ui.notify(`modelreload: ${warning}`, "warning");
+        ctx.ui.notify(
+          `modelreload${only ? ` ${only}` : ""}: ok (${result.registrationCount} registrations, ${result.modelEntries} model entries)`,
+          "info",
+        );
+      } catch (error) {
+        ctx.ui.notify(
+          `modelreload${only ? ` ${only}` : ""}: ${error instanceof Error ? error.message : String(error)}; kept last known-good registrations`,
+          "warning",
+        );
       }
     },
   });
 
-  // `modelcontext [--missing] [instance]` - audit surface for the limit ladder.
-  // Without it the only way to see a wrong window is to notice that compaction
-  // feels off, which is exactly the failure mode this whole subsystem exists to
-  // remove. A row printed with `~` got its number from a stage that had to take
-  // a liberty with the id; `fallback` means nobody knows and 128000 is a guess.
+  const ensureBuilt = async (name: string, ctx: any) => {
+    if (lastResolved.has(name) || lastCatalog.has(name)) return;
+    const result = await buildRuntimeResult(config, name);
+    if (result.warning) ctx.ui.notify(result.warning, "warning");
+    record(name, result);
+  };
+
   pi.registerCommand("modelcontext", {
-    description: "Show resolved context/output limits per model, with the source of each value",
+    description: "Show context/output limits with independent per-field provenance for v2 models",
     handler: async (args: string, ctx: any) => {
       const flags = args.trim().split(/\s+/).filter(Boolean);
-      const missingOnly = flags.includes("--missing");
-      const only = flags.find((f) => !f.startsWith("--"));
-
-      const instancesToShow = Object.keys(instances).filter(
-        (name) => isInstanceInProfile(instances[name]) && (!only || name === only),
+      const missingOnly = flags.includes("--missing") || flags.includes("--unknown");
+      const only = flags.find((flag) => !flag.startsWith("--"));
+      const names = Object.keys(config.instances).filter(
+        (name) => isActive(config, name) && (!only || name === only),
       );
-      if (only && instancesToShow.length === 0) {
+      if (only && names.length === 0) {
         ctx.ui.notify(`modelcontext: unknown or inactive instance ${only}`, "warning");
         return;
       }
 
       const lines: string[] = [];
-      let shown = 0;
       let guessed = 0;
-      for (const name of instancesToShow) {
-        let rows = lastResolved.get(name);
-        if (!rows) {
-          // Not built yet (instance inactive at registration, or `--missing`
-          // right after a profile switch): build it once, without touching the
-          // caches, so the report is never a lie about what pi would register.
-          const inst = instances[name];
-          const result = inst ? await buildProviderConfig(name, inst, providers, secrets, { globalExcludes, limitsTable }) : undefined;
-          rows = result?.resolved ?? [];
-        }
-        for (const row of rows ?? []) {
-          if (missingOnly && row.source !== "fallback") continue;
-          shown++;
-          if (row.source === "fallback") guessed++;
-          const mark = row.source === "fallback" ? "!" : row.fuzzy ? "~" : " ";
-          const via = row.matched && row.matched !== row.id ? ` (${row.matched})` : "";
-          lines.push(
-            `${mark} ${name.padEnd(12)} ${row.id.padEnd(44)} ${String(row.context).padStart(8)} ${String(row.maxTokens).padStart(7)}  ${row.source}${via}`,
-          );
+      for (const name of names) {
+        await ensureBuilt(name, ctx);
+        for (const row of lastResolved.get(name) ?? []) {
+          if ("details" in row) {
+            const { context, output } = row.details;
+            const unknown = [context, output].some((field) => field.source === "fallback" || field.source === "default");
+            if (missingOnly && !unknown) continue;
+            if (unknown) guessed++;
+            const format = (field: typeof context) => {
+              const mark = field.source === "fallback" ? "!" : field.fuzzy ? "~" : "";
+              const via = field.matched && field.matched !== row.upstream ? `:${field.matched}` : "";
+              return `${field.value}${mark}(${field.source}${via})`;
+            };
+            const alias = row.upstream === row.id ? "" : ` -> ${row.upstream}`;
+            lines.push(
+              `${name.padEnd(12)} ${(row.id + alias).padEnd(48)} ctx=${format(context)} out=${format(output)} wires=${row.wires.join(",")}`,
+            );
+          } else {
+            if (missingOnly && row.source !== "fallback") continue;
+            if (row.source === "fallback") guessed++;
+            const mark = row.source === "fallback" ? "!" : row.fuzzy ? "~" : " ";
+            const via = row.matched && row.matched !== row.id ? ` (${row.matched})` : "";
+            lines.push(
+              `${mark} ${name.padEnd(12)} ${row.id.padEnd(44)} ${String(row.context).padStart(8)} ${String(row.maxTokens).padStart(7)}  ${row.source}${via}`,
+            );
+          }
         }
       }
 
       if (lines.length === 0) {
-        ctx.ui.notify(missingOnly ? "modelcontext: nothing is falling back to the placeholder" : "modelcontext: no models registered", "info");
+        ctx.ui.notify(
+          missingOnly ? "modelcontext: no default/fallback fields" : "modelcontext: no models registered",
+          "info",
+        );
         return;
       }
-      const header =
-        `${shown} model(s), ${guessed} on the 128000 placeholder. ` +
-        `Legend: (space)=stated, ~=guessed from the id, !=nobody knows.`;
-      // One notify per line keeps it readable in pi's UI and copy-pasteable.
-      ctx.ui.notify(header, "info");
+      ctx.ui.notify(
+        `${lines.length} model(s), ${guessed} with default/fallback fields. ~=derived, !=global fallback; v2 sources are per field.`,
+        "info",
+      );
+      for (const line of lines) ctx.ui.notify(line, "info");
+    },
+  });
+
+  pi.registerCommand("modelcatalog", {
+    description: "Show v2 public/upstream IDs, effective wires, discovery, and visibility reasons",
+    handler: async (args: string, ctx: any) => {
+      if (config.version !== 2) {
+        ctx.ui.notify("modelcatalog: visibility audit requires v2 provider/instance config", "info");
+        return;
+      }
+      const only = args.trim() || undefined;
+      const names = Object.keys(config.instances).filter(
+        (name) => isActive(config, name) && (!only || name === only),
+      );
+      if (only && names.length === 0) {
+        ctx.ui.notify(`modelcatalog: unknown or inactive instance ${only}`, "warning");
+        return;
+      }
+      const lines: string[] = [];
+      for (const name of names) {
+        await ensureBuilt(name, ctx);
+        for (const row of lastCatalog.get(name) ?? []) {
+          const mark = row.visible ? "+" : "-";
+          const alias = row.upstream === row.id ? "" : ` -> ${row.upstream}`;
+          const wires = row.wires.length ? row.wires.join(",") : "none";
+          lines.push(
+            `${mark} ${name.padEnd(12)} ${(row.id + alias).padEnd(48)} wires=${wires.padEnd(24)} ${row.reason} (${row.discovery})`,
+          );
+        }
+      }
+      if (lines.length === 0) {
+        ctx.ui.notify("modelcatalog: no discovered models", "info");
+        return;
+      }
+      ctx.ui.notify(`${lines.length} catalog entr${lines.length === 1 ? "y" : "ies"}; +=registered, -=hidden`, "info");
       for (const line of lines) ctx.ui.notify(line, "info");
     },
   });

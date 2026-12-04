@@ -1,0 +1,20 @@
+version = 2
+
+[instances.work]
+provider_name = "example"
+secret_key_name = "example-work"
+wires = ["anthropic", "chat", "responses"]
+
+# Defaults shown only as comments:
+# pi_profile = ["default"]
+# primary_wire = "anthropic" (first enabled wire)
+
+[instances.work.models]
+include = ["fast", "claude-*"]
+exclude = ["*-2025-*", "text-embedding-*"]
+
+# wire_enabled is optional alternative input syntax for the same Set<Wire>:
+# [instances.work.wire_enabled]
+# anthropic = true
+# chat = true
+# responses = false

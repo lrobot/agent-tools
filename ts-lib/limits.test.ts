@@ -12,6 +12,7 @@ import {
   parseModelLimitsTable,
   resolveAll,
   resolveModelLimits,
+  resolveModelLimitsDetailed,
   rewriteId,
   type ModelLimitsTable,
 } from "./limits";
@@ -245,4 +246,53 @@ test("resolveAll fills both limits for every model, defaulting the missing field
 test("context: 0 in an override marks a non-chat model instead of being dropped", () => {
   const t = table({ p: { overrides: { "hy-3d-express": { context: 0, output: 0 } } } });
   expect(resolve("hy-3d-express", { table: t })).toMatchObject({ context: 0, output: 0, source: "override" });
+});
+
+// ── v2 detailed per-field resolution ─────────────────────────────────────
+
+test("detailed resolution continues from live context to exact catalog output", () => {
+  const catalog = catalogOf({ m: [{ vendor: "v", context: 999999, output: 22 }] });
+  const r = resolveModelLimitsDetailed("m", {
+    table: { global: {}, byProvider: {}, warnings: [] },
+    provider: "p",
+    catalog,
+    live: { context: 555 },
+  });
+  expect(r.context).toEqual({ value: 555, source: "live", fuzzy: false, matched: undefined });
+  expect(r.output).toEqual({ value: 22, source: "catalog", fuzzy: false, matched: "m" });
+});
+
+test("detailed direct overrides and catalog IDs fill different fields independently", () => {
+  const catalog = catalogOf({ target: [{ vendor: "v", context: 111, output: 22 }] });
+  const r = resolveModelLimitsDetailed("public-upstream", {
+    table: { global: {}, byProvider: {}, warnings: [] },
+    provider: "p",
+    catalog,
+    live: { context: 555 },
+    directOverride: { context: 444 },
+    catalogId: "target",
+  });
+  expect(r.context).toMatchObject({ value: 444, source: "override" });
+  expect(r.output).toMatchObject({ value: 22, source: "alias", matched: "target" });
+});
+
+test("detailed provider defaults and global fallback have separate provenance", () => {
+  const t = table({ p: { default_limits: { context: 262144 } } });
+  const r = resolveModelLimitsDetailed("unknown", { table: t, provider: "p" });
+  expect(r.context).toMatchObject({ value: 262144, source: "default", fuzzy: true });
+  expect(r.output).toMatchObject({ value: DEFAULT_MAX_TOKENS, source: "fallback", fuzzy: true });
+});
+
+test("detailed preferAlias applies per field without discarding a live-only other field", () => {
+  const t = table({ p: { alias: { m: "target" } } });
+  const catalog = catalogOf({ target: [{ vendor: "v", context: 222 }] });
+  const r = resolveModelLimitsDetailed("m", {
+    table: t,
+    provider: "p",
+    catalog,
+    live: { context: 555, output: 55 },
+    preferAlias: true,
+  });
+  expect(r.context).toMatchObject({ value: 222, source: "alias" });
+  expect(r.output).toMatchObject({ value: 55, source: "live" });
 });

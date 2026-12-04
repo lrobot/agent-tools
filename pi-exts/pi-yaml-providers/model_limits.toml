@@ -1,0 +1,34 @@
+[[global.rewrite]]
+pattern = "\\[1m\\]$"
+to = ""
+
+[[global.rewrite]]
+pattern = ":free$"
+to = ""
+
+[[global.rewrite]]
+pattern = ":batch$"
+to = ""
+
+[[global.rewrite]]
+pattern = "-(20\\d{6}|\\d{4}-\\d{2}-\\d{2})$"
+to = ""
+
+[[global.rewrite]]
+pattern = "-(thinking|reasoning|nothinking|highspeed|fast|preview|beta|latest)$"
+to = ""
+
+[[global.rewrite]]
+pattern = "-c$"
+to = ""
+
+[[global.rewrite]]
+pattern = "^[A-Z]+/"
+to = ""
+
+[gzlangze.alias]
+cmcc-dsv41017-free = "deepseek-v4.1-flash-1017"
+
+[wodelou.alias]
+cmcc-dsv41017-free = "deepseek-v4.1-flash-1017"
+deepseek = "deepseek-v4.1-flash-1017"

@@ -263,6 +263,11 @@ export interface ResolveOptions {
   live?: Limits;
   // When true the alias beats the live value instead of the other way round.
   preferAlias?: boolean;
+  // V2 direct model rules. These are deliberately separate from the shared
+  // provider table because two public aliases may refer to the same upstream
+  // model while carrying different local presentation rules.
+  directOverride?: Limits;
+  catalogId?: string;
 }
 
 function mergeEntries(a: LimitsEntry, b: LimitsEntry): LimitsEntry {
@@ -471,4 +476,113 @@ export function resolveAll(
       matched: r.matched,
     };
   });
+}
+
+// ── v2 independent per-field resolution ─────────────────────────────────
+// The legacy resolver above intentionally keeps its combined source/fuzzy
+// contract for existing consumers. V2 uses this detailed form so a partial
+// live response, override, or catalog row never prevents the other field from
+// continuing through the complete ladder.
+
+export interface ResolvedLimitField {
+  value: number;
+  source: LimitsSource;
+  fuzzy: boolean;
+  matched?: string;
+}
+
+export interface DetailedResolvedLimits {
+  context: ResolvedLimitField;
+  output: ResolvedLimitField;
+}
+
+type LimitField = "context" | "output";
+
+function fieldResult(
+  value: number,
+  source: LimitsSource,
+  fuzzy: boolean,
+  matched?: string,
+): ResolvedLimitField {
+  return { value, source, fuzzy, matched };
+}
+
+function resolveAliasField(
+  target: string,
+  field: LimitField,
+  opts: ResolveOptions,
+): { value: number; matched: string } | undefined {
+  const resolved = resolveAlias(target, opts);
+  const value = resolved?.limits[field];
+  return value === undefined || !resolved ? undefined : { value, matched: resolved.matched };
+}
+
+function resolveLimitField(
+  id: string,
+  field: LimitField,
+  opts: ResolveOptions,
+  entry: LimitsEntry,
+  rules: CompiledRewrite,
+): ResolvedLimitField {
+  // 1. A direct v2 model rule wins over the legacy provider table; both are
+  // human-stated exact-model overrides and are not fuzzy.
+  const direct = opts.directOverride?.[field];
+  if (direct !== undefined) return fieldResult(direct, "override", false);
+  const override = entry.overrides?.[id]?.[field];
+  if (override !== undefined) return fieldResult(override, "override", false);
+
+  // 2/3. Live and explicitly selected catalog values are independent per
+  // field. A live context does not suppress an alias/catalog output value.
+  const aliasTarget = opts.catalogId ?? entry.alias?.[id];
+  const alias = aliasTarget ? resolveAliasField(aliasTarget, field, opts) : undefined;
+  const live = opts.live?.[field];
+  const liveResult = live === undefined ? undefined : fieldResult(live, "live", false);
+  const aliasResult = alias
+    ? fieldResult(alias.value, "alias", false, alias.matched)
+    : undefined;
+  const early = opts.preferAlias
+    ? [aliasResult, liveResult]
+    : [liveResult, aliasResult];
+  for (const result of early) if (result) return result;
+
+  // 4. Exact upstream ID lookup. exactStage may have only one of the two
+  // fields, so select the requested field and continue if it is absent.
+  const exact = exactStage(id, opts);
+  const exactValue = exact?.[field];
+  if (exactValue !== undefined) {
+    return fieldResult(exactValue, "catalog", false, exact?.matched);
+  }
+
+  // 5. Non-recursive rewrite, followed by alias and catalog lookup. A direct
+  // catalogId applies to the original exact ID only and is not reapplied here.
+  const rewritten = rewriteId(id, rules);
+  if (rewritten !== id) {
+    const rewrittenAliasTarget = entry.alias?.[rewritten];
+    const rewrittenAlias = rewrittenAliasTarget
+      ? resolveAliasField(rewrittenAliasTarget, field, opts)
+      : undefined;
+    if (rewrittenAlias) {
+      return fieldResult(rewrittenAlias.value, "rewritten", true, rewrittenAlias.matched);
+    }
+    const fuzzy = fuzzyStage(rewritten, opts);
+    const fuzzyValue = fuzzy?.[field];
+    if (fuzzyValue !== undefined) {
+      return fieldResult(fuzzyValue, "rewritten", true, fuzzy?.matched);
+    }
+  }
+
+  // 6/7. Defaults are also field-specific. If the provider default omitted
+  // this field, its source is the global fallback, not the provider default.
+  const providerDefault = entry.defaultLimits?.[field];
+  if (providerDefault !== undefined) return fieldResult(providerDefault, "default", true);
+  return fieldResult(field === "context" ? DEFAULT_CONTEXT_WINDOW : DEFAULT_MAX_TOKENS, "fallback", true);
+}
+
+export function resolveModelLimitsDetailed(id: string, opts: ResolveOptions): DetailedResolvedLimits {
+  const entry = mergeEntries(opts.table.global, opts.table.byProvider[opts.provider] ?? {});
+  const rules = compileRewrite(entry.rewrite);
+  return {
+    context: resolveLimitField(id, "context", opts, entry, rules),
+    output: resolveLimitField(id, "output", opts, entry, rules),
+  };
 }

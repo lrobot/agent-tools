@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { writeFileSync, mkdtempSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
-import { loadProviders, loadInstances, inferApi, isInstanceInProfile, compileModelExcludes, isModelExcluded, loadExcludeModels, isExactExcluded } from "./config";
+import { loadProviders, loadProvidersConfig, loadInstances, inferApi, isInstanceInProfile, compileModelExcludes, isModelExcluded, loadExcludeModels, isExactExcluded } from "./config";
 
 test("loadProviders parses a providers yaml file", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "pi-ext-"));
@@ -122,4 +122,40 @@ test("isExactExcluded matches exact ids and prefixed variants, not regex", () =>
   expect(isExactExcluded("glm-5", entries)).toBe(false);
   expect(isExactExcluded("gpt-5-chat", ["gpt-5"])).toBe(false);
   expect(isExactExcluded("anything", [])).toBe(false);
+});
+
+// ── providers.yaml `defaults:` (see resolveProviderDefault in ts-lib/lib.ts) ─
+test("loadProviders fills max_context_ref from top-level defaults", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "pi-ext-"));
+  const file = path.join(dir, "providers.yaml");
+  writeFileSync(
+    file,
+    "defaults:\n  max_context_ref: https://models.dev/api.json\n" +
+      "a:\n  base_url: https://a\n" +
+      'b:\n  base_url: https://b\n  max_context_ref: ""\n' +
+      "c:\n  base_url: https://c\n  max_context_ref: https://own\n",
+  );
+  const providers = loadProviders(file);
+  expect(providers.a.max_context_ref).toBe("https://models.dev/api.json");
+  // An empty string is a real value: it opts that provider out of the shared
+  // catalog. A truthiness check here would silently re-inherit the default.
+  expect(providers.b.max_context_ref).toBe("");
+  expect(providers.c.max_context_ref).toBe("https://own");
+});
+
+test("loadProviders does not expose `defaults` as a provider", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "pi-ext-"));
+  const file = path.join(dir, "providers.yaml");
+  writeFileSync(file, "defaults:\n  max_context_ref: https://x\nreal:\n  base_url: https://r\n");
+  // Registering a provider named `defaults` would collide with the block
+  // itself, so the key is reserved and stripped.
+  expect(Object.keys(loadProviders(file))).toEqual(["real"]);
+  expect(loadProvidersConfig(file).defaults).toEqual({ max_context_ref: "https://x" });
+});
+
+test("loadProviders leaves max_context_ref undefined when neither defaults nor the provider sets it", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "pi-ext-"));
+  const file = path.join(dir, "providers.yaml");
+  writeFileSync(file, "a:\n  base_url: https://a\n");
+  expect(loadProviders(file).a.max_context_ref).toBeUndefined();
 });

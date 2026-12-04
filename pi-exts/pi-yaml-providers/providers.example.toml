@@ -1,0 +1,30 @@
+version = 2
+
+# Conventional gateway: discovery, all three wire base URLs, authentication,
+# display name, and models.dev catalog are derived from this one setting.
+[providers.example]
+super_base_url = "https://api.example.com"
+
+# Optional static fallback + live-model overlay. The table key is the public
+# Pi model ID; upstream is the official ID sent to the gateway.
+[providers.example.models.fast]
+upstream = "vendor/gpt-5.2"
+wires = ["chat", "responses"]
+catalog_id = "openai/gpt-5.2"
+
+[providers.example.models."claude-sonnet-4-5"]
+wires = ["anthropic"]
+catalog_id = "anthropic/claude-sonnet-4-5"
+
+# Non-standard endpoints override only the exceptional fields. Remove this
+# second provider when it is not needed.
+[providers.special]
+super_base_url = "https://special.example.com"
+models_url = "https://special.example.com/custom/models"
+supported_wires = ["anthropic", "chat"]
+default_wires = ["chat"]
+catalog_url = ""
+
+[providers.special.wires.anthropic]
+base_url = "https://special.example.com/anthropic"
+auth = "bearer"

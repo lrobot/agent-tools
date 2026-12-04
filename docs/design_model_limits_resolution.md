@@ -196,6 +196,18 @@ Going from 51% unstated to 6% unstated is what the ladder buys; the visibility
 (`/modelcontext`, the `~` and `!` markers) is what makes the remaining guesses
 findable rather than mysterious.
 
+## V2 independent per-field resolution
+
+Provider config v2 uses `resolveModelLimitsDetailed()` for new registrations.
+It runs the same ladder independently for context and output, with direct
+`context_window` / `max_output_tokens` overrides and `catalog_id` supplied by a
+model rule. Each field carries its own value, source, fuzzy marker, and matched
+catalog ID. A live-only context no longer prevents catalog output resolution,
+and a context-only override does not force output directly to the placeholder.
+The legacy `resolveModelLimits()` / `resolveAll()` contract remains unchanged
+for unversioned YAML consumers; v2 exposes the detailed values through
+`/modelcontext` and uses them in both Pi and cld.
+
 ## Implementation notes
 
 - `ts-lib/limits.ts` (split out of lib.ts — it is a whole subsystem): the
@@ -231,3 +243,33 @@ findable rather than mysterious.
 - No `--draft` generator yet (see "Finding the holes").
 - No alias matching for embedding/image/video families by default: a wrong
   window there is cosmetic and those are usually excluded anyway.
+
+## providers.yaml `defaults:` (considered, kept minimal)
+
+`max_context_ref` points at the same models.dev URL for every provider that
+uses it, which invites a general "base provider config" so it can be written
+once. Measured and rejected in that form:
+
+- `base_url` is unique for **22 of 23** providers, `models_url` for **13 of 14**.
+  A base block would carry one field and every provider would override
+  everything else - the shape of an abstraction with nothing to abstract.
+- A YAML merge key (`<<: *anchor`) needs `{merge: true}` in the `yaml` package,
+  because the default parse returns a literal `{"<<": {...}}` key. `yq` does
+  expand it, but prints `--yaml-fix-merge-anchor-to-spec is false` on stderr on
+  every invocation, which is the same class of noise `yq()` already captures to
+  keep it out of cld's output.
+- Anchors copy rather than inherit: changing the anchor silently revalues every
+  provider that pulls it in, with nothing at the point of use saying so.
+
+What shipped instead is one reserved key, `defaults.max_context_ref`, applied by
+`resolveProviderDefault` (pi path) / `yqProviderDefault` (cld path) with the
+same rule: **the provider's own key wins, and an empty string is a real value
+that opts out**. `hasOwnProperty` rather than truthiness is what makes the
+opt-out possible. Measured across 823 live ids: the shared catalog takes **442**
+ids off the 128000 placeholder, so this one key is worth having - a general
+scheme still is not.
+
+Also folded in: `documentation`, `anthropic_url`, `anthorpic_url`,
+`openai_completion_url` and `openapi_response_url` were read by **no** code
+path (0 hits across cld-ts, ts-lib and the extension). They are now `x-`
+prefixed so editing them is visibly inert rather than silently ineffective.

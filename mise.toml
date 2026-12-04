@@ -5,8 +5,8 @@
 # os.homedir() conventions, never via machine-specific absolute paths:
 #
 #   ~/.local/bin/cld(.exe)      built launcher binary + cld.*.yaml instances
-#   ~/.local/bin/providers.yaml symlink -> pi-exts/pi-yaml-providers/providers.yaml
-#   ~/.agent_instances.yaml     instance defs, synced via personal dotfiles
+#   ~/.local/bin/providers.{yaml,toml} -> matching repo provider config
+#   ~/.agent_instances.{yaml,toml} instance defs, synced via personal dotfiles
 #
 # ~/.dotc/ keeps only the compiled binary's historical docs (doc/) and is no
 # longer the home of these sources.
@@ -26,7 +26,7 @@ run = "./scripts/build-cld.sh"
 run_windows = "pwsh -NoProfile -File ./scripts/build-cld.ps1"
 
 [tasks.setup-providers-link]
-description = "Symlink ~/.local/bin/providers.yaml to this repo's providers.yaml"
+description = "Symlink the repo's YAML or TOML provider config into ~/.local/bin"
 run = "./scripts/setup-providers-link.sh"
 run_windows = "pwsh -NoProfile -File ./scripts/setup-providers-link.ps1"
 

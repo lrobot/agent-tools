@@ -24,10 +24,13 @@ export {
   loadModelLimitsTable,
   resolveAll,
   resolveModelLimits,
+  resolveModelLimitsDetailed,
   rewriteId,
+  type DetailedResolvedLimits,
   type LimitsSource,
   type ModelLimitsTable,
   type ResolveAllResult,
+  type ResolvedLimitField,
   type ResolvedLimits,
 } from "../../ts-lib/limits";
 
