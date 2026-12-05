@@ -133,11 +133,11 @@ function matchesAny(patterns: string[], candidate: Candidate): string | undefine
 export function v2ProviderRegistrationId(
   instanceName: string,
   wire: WireName,
-  primaryWire: WireName,
+  primaryWire: WireName | undefined,
   reserved = false,
 ): string {
   if (reserved) return `dotc-${instanceName}-${wire}`;
-  if (wire === primaryWire) return instanceName;
+  if (primaryWire !== undefined && wire === primaryWire) return instanceName;
   return `${instanceName}-${WIRE_SUFFIX[wire]}`;
 }
 
@@ -188,7 +188,9 @@ export async function buildV2ProviderConfig(
   }
 
   const staticIds = [...new Set(provider.models.map((rule) => rule.upstream))];
-  const discoveryBase = provider.super_base_url ?? provider.wires[inst.primary_wire]?.base_url ?? "";
+  const discoveryBase = provider.super_base_url
+    ?? provider.wires[inst.primary_wire ?? inst.wires[0]]?.base_url
+    ?? "";
   const discovered = await getModelIds(instanceName, discoveryBase, provider.models_url, secret.value, {
     cacheDir: opts.cacheDir,
     force: opts.force,
@@ -234,6 +236,11 @@ export async function buildV2ProviderConfig(
     }
     if (rule.context_window === 0) {
       catalogRows.push(hiddenCatalogRow(instanceName, candidate, "non-chat", discovered.source));
+      continue;
+    }
+    const providerExcluded = matchesAny(provider.model_exclude, candidate);
+    if (providerExcluded) {
+      catalogRows.push(hiddenCatalogRow(instanceName, candidate, `provider-excluded:${providerExcluded}`, discovered.source));
       continue;
     }
     if (inst.models.include.length > 0 && !matchesAny(inst.models.include, candidate)) {

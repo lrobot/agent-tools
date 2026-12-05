@@ -88,7 +88,7 @@ wires = [${wires}]
   try {
     const extension = (await import(`./index.ts?runtime=${Date.now()}-${Math.random()}`)).default;
     await extension(pi);
-    expect([...registrations.keys()].sort()).toEqual(["work", "work-openai", "work-responses"]);
+    expect([...registrations.keys()].sort()).toEqual(["work-anthropic", "work-openai", "work-responses"]);
 
     await commands.get("modelcatalog").handler("work", ctx);
     expect(notifications.some((entry) => entry.message.includes("fast -> vendor/gpt"))).toBe(true);
@@ -97,7 +97,7 @@ wires = [${wires}]
 
     writeInstances('"anthropic", "chat"');
     await commands.get("modelreload").handler("work", ctx);
-    expect([...registrations.keys()].sort()).toEqual(["work", "work-openai"]);
+    expect([...registrations.keys()].sort()).toEqual(["work-anthropic", "work-openai"]);
     expect(removed).toEqual(["work-responses"]);
 
     const lastGood = [...registrations.entries()];

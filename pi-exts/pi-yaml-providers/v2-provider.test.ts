@@ -69,7 +69,7 @@ test("multi-wire registration keeps stable IDs, derives endpoints, and separates
 
   expect(secret.calls).toBe(1);
   expect(result.registrations?.map((registration) => registration.id)).toEqual([
-    "work",
+    "work-anthropic",
     "work-openai",
     "work-responses",
   ]);
@@ -245,6 +245,54 @@ test("alias expansion can optionally expose the upstream ID too", () => {
   expect(expanded.map((candidate) => candidate.rule.publicId)).toEqual(["fast", "official"]);
 });
 
+test("provider-level models.exclude hides matching models from every enabled wire", async () => {
+  const providers = normalizeV2Providers({
+    version: 2,
+    providers: {
+      example: {
+        super_base_url: "https://api.example.com",
+        catalog_url: "",
+        wire_selection: "inherit",
+        models: { exclude: ["cosyvoice-*", "omnihuman-*"] },
+      },
+    },
+  }).providers;
+  const inst = normalizeV2Instances({
+    version: 2,
+    instances: {
+      work: {
+        provider_name: "example",
+        secret_key_name: "secret",
+        wires: ["anthropic", "chat", "responses"],
+      },
+    },
+  }, providers).instances.work;
+  const result = await buildV2ProviderConfig("work", inst, providers.example, {
+    cacheDir: cacheDir(),
+    force: true,
+    getSecretFn: () => ({ ok: true, value: "test-secret" }),
+    fetchFn: async () => ({
+      ok: true,
+      ids: ["text-model", "cosyvoice-v3", "omnihuman-1.5"],
+      models: [{ id: "text-model" }, { id: "cosyvoice-v3" }, { id: "omnihuman-1.5" }],
+      source: "openai",
+      url: "https://api.example.com/v1/models",
+    }),
+  });
+  expect(result.catalog?.filter((row) => !row.visible).map((row) => row.reason)).toEqual([
+    "provider-excluded:cosyvoice-*",
+    "provider-excluded:omnihuman-*",
+  ]);
+  for (const registration of result.registrations ?? []) {
+    expect((registration.config.models as any[]).map((model) => model.id)).toEqual(["text-model"]);
+  }
+  expect(result.registrations?.map((registration) => registration.id)).toEqual([
+    "work-anthropic",
+    "work-openai",
+    "work-responses",
+  ]);
+});
+
 test("legacy-model-name selection partitions v2 models without per-model entries", async () => {
   const providers = normalizeV2Providers({
     version: 2,
@@ -300,6 +348,12 @@ test("simple globs treat regex punctuation literally and star crosses ID prefixe
   expect(matchesSimpleGlob("*claude-*", "anthropic/claude-sonnet")).toBe(true);
   expect(matchesSimpleGlob("model[1m]", "model[1m]")).toBe(true);
   expect(matchesSimpleGlob("model[1m]", "model1")).toBe(false);
+});
+
+test("v2 registration IDs suffix every wire when primary is omitted", () => {
+  expect(v2ProviderRegistrationId("work", "anthropic", undefined)).toBe("work-anthropic");
+  expect(v2ProviderRegistrationId("work", "chat", undefined)).toBe("work-openai");
+  expect(v2ProviderRegistrationId("work", "responses", undefined)).toBe("work-responses");
 });
 
 test("v2 registration IDs keep primary stable and protect reserved names", () => {

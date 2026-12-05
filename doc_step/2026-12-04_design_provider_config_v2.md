@@ -163,12 +163,13 @@ Recommended v2 rule:
 - non-primary Responses uses `<instance>-responses`;
 - reserved built-in collisions retain the existing `dotc-` protection.
 
-`primary_wire` is optional and defaults to the first entry in the effective
-instance `wires` array (including an array inherited from `default_wires`).
-Array order is therefore meaningful only for this default; write
-`primary_wire` explicitly when a stable short ID should not depend on array
-order. Changing the primary wire is an explicit breaking change to saved
-`provider/model` references; changing a non-primary wire is not.
+`primary_wire` is optional. When omitted, every wire uses its explicit suffix:
+`<instance>-anthropic`, `<instance>-openai`, and `<instance>-responses`.
+Array order never selects a primary wire. When `primary_wire` is explicitly
+set, that wire keeps the bare instance ID and every other enabled wire uses
+its suffix. This is an intentional opt-in to a short ID: changing the primary
+wire changes saved `provider/model` references; omitting it makes every ID
+wire-explicit and stable under wire reordering.
 
 The legacy adapter keeps the current registration behavior for configurations
 that do not opt into v2.
@@ -285,7 +286,8 @@ wires = ["anthropic", "chat", "responses"]
 
 # Omitted defaults:
 # pi_profile = ["default"]
-# primary_wire = "anthropic" (first enabled wire)
+# Omit primary_wire to give every registration an explicit wire suffix.
+# Set primary_wire explicitly only when that wire should use the short ID.
 
 [instances.work.models]
 # Empty or omitted include means all discovered models.
@@ -529,7 +531,7 @@ At minimum:
 - derived URLs alone do not enable a wire;
 - omitted instance wires select `default_wires` or the sole supported wire, and
   ambiguous multi-wire omission is a validation error;
-- omitted `primary_wire` selects the first enabled wire;
+- omitted `primary_wire` gives every wire an explicit suffix;
 - each wire works alone and in every enabled combination;
 - enabling a wire excluded by `supported_wires`, or one without a resolvable
   `base_url`, is a clear validation error;

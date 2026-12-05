@@ -35,6 +35,7 @@ export interface V2Provider {
   catalog_url: string;
   catalog_vendor?: string;
   prefer_catalog_id: boolean;
+  model_exclude: string[];
   models: V2ModelRule[];
 }
 
@@ -53,7 +54,7 @@ export interface V2Instance {
   secret_key_name: string;
   pi_profile: string[];
   wires: WireName[];
-  primary_wire: WireName;
+  primary_wire?: WireName;
   models: V2ModelFilter;
   pi_models_exclude?: string[];
 }
@@ -227,6 +228,18 @@ function normalizeProvider(
     const derivedBase = superBaseUrl ? (wire === "anthropic" ? superBaseUrl : `${superBaseUrl}/v1`) : undefined;
     const baseUrl = optionalString(rawEndpoint, "base_url", `${where}.wires.${wire}`) ?? derivedBase;
     if (!baseUrl) continue;
+    const trimmedBaseUrl = baseUrl.replace(/\/+$/, "");
+    const operationPath = wire === "anthropic"
+      ? "/v1/messages"
+      : wire === "chat"
+        ? "/chat/completions"
+        : "/responses";
+    if (trimmedBaseUrl.endsWith(operationPath)) {
+      const suggestedBase = trimmedBaseUrl.slice(0, -operationPath.length);
+      throw new ConfigValidationError(
+        `${where}.wires.${wire}.base_url: expected a base URL, not the final operation URL; use "${suggestedBase}" (Pi appends ${operationPath})`,
+      );
+    }
     const auth = optionalString(rawEndpoint, "auth", `${where}.wires.${wire}`) ?? (wire === "anthropic" ? "x-api-key" : "bearer");
     if (auth !== "x-api-key" && auth !== "bearer") {
       throw new ConfigValidationError(`${where}.wires.${wire}.auth: expected x-api-key or bearer`);
@@ -234,12 +247,15 @@ function normalizeProvider(
     if (wire !== "anthropic" && auth !== "bearer") {
       throw new ConfigValidationError(`${where}.wires.${wire}.auth: OpenAI wires require bearer auth`);
     }
-    endpoints[wire] = { base_url: baseUrl.replace(/\/+$/, ""), auth };
+    endpoints[wire] = { base_url: trimmedBaseUrl, auth };
   }
 
   const resolvableWires = WIRE_NAMES.filter((wire) => endpoints[wire] !== undefined);
   const supported = raw.supported_wires === undefined
-    ? resolvableWires
+    ? defaults.supported_wires === undefined
+      ? resolvableWires
+      : wireArray(defaults.supported_wires, "defaults.supported_wires")
+        .filter((wire) => resolvableWires.includes(wire))
     : wireArray(raw.supported_wires, `${where}.supported_wires`);
   if (supported.length === 0) throw new ConfigValidationError(`${where}: no supported wires have a resolvable base_url`);
   for (const wire of supported) {
@@ -251,6 +267,10 @@ function normalizeProvider(
   const defaultWires = raw.default_wires === undefined
     ? undefined
     : wireArray(raw.default_wires, `${where}.default_wires`);
+  const inheritedDefaultWires = raw.default_wires === undefined && defaults.default_wires !== undefined
+    ? wireArray(defaults.default_wires, "defaults.default_wires").filter((wire) => supported.includes(wire))
+    : defaultWires;
+  const effectiveDefaultWires = inheritedDefaultWires?.length ? inheritedDefaultWires : undefined;
   const wireSelection = optionalString(raw, "wire_selection", where)
     ?? optionalString(defaults, "wire_selection", "defaults")
     ?? "inherit";
@@ -265,9 +285,14 @@ function normalizeProvider(
   }
 
   const rawModels = raw.models === undefined ? {} : requireObject(raw.models, `${where}.models`);
-  const models = Object.entries(rawModels).map(([publicId, value]) =>
-    normalizeModel(publicId, value, `${where}.models["${publicId}"]`),
-  );
+  const modelExclude = rawModels.exclude === undefined
+    ? []
+    : stringArray(rawModels.exclude, `${where}.models.exclude`);
+  const models = Object.entries(rawModels)
+    .filter(([publicId]) => publicId !== "exclude")
+    .map(([publicId, value]) =>
+      normalizeModel(publicId, value, `${where}.models["${publicId}"]`),
+    );
   for (const model of models) {
     for (const wire of model.wires ?? []) {
       if (!supported.includes(wire)) {
@@ -284,7 +309,7 @@ function normalizeProvider(
     super_base_url: superBaseUrl,
     models_url: optionalString(raw, "models_url", where) ?? (superBaseUrl ? `${superBaseUrl}/v1/models` : undefined),
     supported_wires: supported,
-    default_wires: defaultWires,
+    default_wires: effectiveDefaultWires,
     wire_selection: wireSelection,
     wires: endpoints,
     catalog_url: optionalString(raw, "catalog_url", where)
@@ -292,6 +317,7 @@ function normalizeProvider(
       ?? DEFAULT_CATALOG_URL,
     catalog_vendor: optionalString(raw, "catalog_vendor", where),
     prefer_catalog_id: optionalBoolean(raw, "prefer_catalog_id", where) ?? false,
+    model_exclude: modelExclude,
     models,
   };
 }
@@ -301,7 +327,17 @@ export function normalizeV2Providers(rawValue: unknown): V2ProvidersDocument {
   if (raw.version !== 2) throw new ConfigValidationError("providers config: version must be 2");
   checkKeys(raw, ["version", "defaults", "providers"], "providers config");
   const defaults = raw.defaults === undefined ? {} : requireObject(raw.defaults, "defaults");
-  checkKeys(defaults, ["catalog_url", "wire_selection"], "defaults");
+  checkKeys(defaults, ["catalog_url", "wire_selection", "default_wires", "supported_wires"], "defaults");
+  if (defaults.supported_wires !== undefined) {
+    if (wireArray(defaults.supported_wires, "defaults.supported_wires").length === 0) {
+      throw new ConfigValidationError("defaults.supported_wires: must not be empty");
+    }
+  }
+  if (defaults.default_wires !== undefined) {
+    if (wireArray(defaults.default_wires, "defaults.default_wires").length === 0) {
+      throw new ConfigValidationError("defaults.default_wires: must not be empty");
+    }
+  }
   const rawProviders = requireObject(raw.providers, "providers");
   const providers = Object.fromEntries(
     Object.entries(rawProviders).map(([key, value]) => [key, normalizeProvider(key, value, defaults)]),
@@ -361,9 +397,9 @@ export function normalizeV2Instances(
     }
 
     const primaryWire = entry.primary_wire === undefined
-      ? wires[0]
+      ? undefined
       : requiredString(entry, "primary_wire", where) as WireName;
-    if (!WIRE_NAMES.includes(primaryWire) || !wires.includes(primaryWire)) {
+    if (primaryWire !== undefined && (!WIRE_NAMES.includes(primaryWire) || !wires.includes(primaryWire))) {
       throw new ConfigValidationError(`${where}.primary_wire: must be one of the enabled wires`);
     }
 

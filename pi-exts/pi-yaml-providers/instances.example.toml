@@ -7,7 +7,8 @@ wires = ["anthropic", "chat", "responses"]
 
 # Defaults shown only as comments:
 # pi_profile = ["default"]
-# primary_wire = "anthropic" (first enabled wire)
+# Omit primary_wire to suffix every wire; set it explicitly to give that wire
+# the short instance ID.
 
 [instances.work.models]
 include = ["fast", "claude-*"]

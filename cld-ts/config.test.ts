@@ -21,6 +21,8 @@ test("cld reads derived v2 TOML endpoints and alias-aware model choices", () => 
 [providers.example]
 super_base_url = "https://api.example.com"
 catalog_url = ""
+[providers.example.models]
+exclude = ["provider-hidden"]
 [providers.example.models.fast]
 upstream = "vendor/gpt"
 wires = ["anthropic", "chat"]
@@ -36,7 +38,7 @@ provider_name = "example"
 secret_key_name = "work-secret"
 wires = ["anthropic"]
 [instances.work.models]
-include = ["fast", "plain", "hidden", "responses-only"]
+include = ["fast", "plain", "hidden", "responses-only", "provider-hidden"]
 `);
   expect(listConfiguredInstances(instances)).toEqual(["work"]);
   const config = loadCldProviderConfig(providers, instances, "work");
@@ -50,11 +52,12 @@ include = ["fast", "plain", "hidden", "responses-only"]
     useAuthToken: false,
     staticModels: { fast: "vendor/gpt", hidden: "hidden", "responses-only": "responses-only" },
   });
-  expect(cldModelChoices(["vendor/gpt", "plain", "hidden", "responses-only"], config!.policy!)).toEqual([
+  expect(cldModelChoices(["vendor/gpt", "plain", "hidden", "responses-only", "provider-hidden"], config!.policy!)).toEqual([
     { name: "fast", id: "vendor/gpt" },
     { name: "plain", id: "plain" },
   ]);
   expect(cldRuleForUpstream(config!.policy, "vendor/gpt")?.context_window).toBe(400000);
+  expect(config!.policy?.exclude).toContain("provider-hidden");
 });
 
 test("cld preserves the legacy YAML provider view", () => {

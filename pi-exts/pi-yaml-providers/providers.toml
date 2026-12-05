@@ -2,11 +2,16 @@ version = 2
 
 [defaults]
 catalog_url = "https://models.dev/api.json"
-wire_selection = "legacy-model-name"
+#wire_selection = "inherit"
+supported_wires = [ "anthropic", "chat", "responses" ]
+wire_selection = "inherit"
+default_wires = [ "anthropic", "chat", "responses" ]
+
 
 [providers.openai]
 name = "OpenAI"
-supported_wires = [ "anthropic", "chat" ]
+supported_wires = [ "responses", "chat" ]
+default_wires = [ "chat", "responses" ]
 super_base_url = "https://api.openai.com"
 
 [providers.openai.wires.chat]
@@ -15,27 +20,25 @@ base_url = "https://api.openai.com"
 [providers.anthropic]
 name = "Anthropic"
 supported_wires = [ "anthropic", "chat" ]
+default_wires = [ "anthropic", "chat" ]
 super_base_url = "https://api.anthropic.com"
 
 [providers.anthropic.wires.chat]
 base_url = "https://api.anthropic.com"
 
 [providers.globalai]
-supported_wires = [ "anthropic", "chat" ]
 super_base_url = "https://globalai.vip"
 
 [providers.globalai.wires.chat]
 base_url = "https://globalai.vip"
 
 [providers.cliproxyapi]
-supported_wires = [ "anthropic", "chat" ]
 super_base_url = "https://llm-proxy.jasm.top"
 
 [providers.cliproxyapi.wires.chat]
 base_url = "https://llm-proxy.jasm.top"
 
 [providers.agnes]
-supported_wires = [ "anthropic" ]
 super_base_url = "https://apihub.agnes-ai.com"
 
 [providers.agnes.wires.anthropic]
@@ -43,7 +46,6 @@ auth = "bearer"
 
 [providers.aliplan]
 name = "Alibaba TokenPlan"
-supported_wires = [ "anthropic", "chat" ]
 super_base_url = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode"
 
 [providers.aliplan.wires.anthropic]
@@ -54,7 +56,6 @@ base_url = "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic"
 
 [providers.aliyuncs]
 name = "Alibaba Cloud Model Studio (阿里云百炼)"
-supported_wires = [ "anthropic" ]
 super_base_url = "https://dashscope.aliyuncs.com/compatible-mode"
 
 [providers.aliyuncs.wires.anthropic]
@@ -67,7 +68,6 @@ qwen-turbo = "qwen-turbo"
 
 [providers.tencent]
 name = "Tencent Hunyuan (腾讯混元)"
-supported_wires = [ "anthropic" ]
 super_base_url = "https://tokenhub.tencentmaas.com"
 
 [providers.tencent.models]
@@ -80,7 +80,6 @@ expose_upstream = true
 
 [providers.volcengine]
 name = "Volcengine Ark (火山方舟)"
-supported_wires = [ "anthropic", "chat" ]
 super_base_url = "https://ark.cn-beijing.volces.com/api/compatible"
 
 [providers.volcengine.wires.chat]
@@ -88,7 +87,6 @@ base_url = "https://ark.cn-beijing.volces.com/api/compatible"
 
 [providers.bigmodel]
 name = "Zhipu AI (智谱大模型平台)"
-supported_wires = [ "anthropic", "chat" ]
 super_base_url = "https://open.bigmodel.cn/api/anthropic"
 
 [providers.bigmodel.wires.chat]
@@ -96,7 +94,6 @@ base_url = "https://open.bigmodel.cn/api/anthropic"
 
 [providers.kimi]
 name = "Moonshot AI (月之暗面 Kimi)"
-supported_wires = [ "anthropic", "chat" ]
 super_base_url = "https://api.moonshot.cn"
 
 [providers.kimi.wires.anthropic]
@@ -107,7 +104,6 @@ base_url = "https://api.moonshot.cn/anthropic"
 
 [providers.kimicoding]
 name = "Moonshot AI (月之暗面 Kimi)"
-supported_wires = [ "anthropic", "chat" ]
 super_base_url = "https://api.kimi.com/coding"
 
 [providers.kimicoding.wires.anthropic]
@@ -118,7 +114,6 @@ base_url = "https://api.kimi.com/coding/"
 
 [providers.xiaomi]
 name = "Xiaomi MiMo (小米大模型开放平台)"
-supported_wires = [ "anthropic", "chat" ]
 super_base_url = "https://api.xiaomimimo.com"
 
 [providers.xiaomi.wires.chat]
@@ -126,7 +121,6 @@ base_url = "https://api.xiaomimimo.com"
 
 [providers.xmplan]
 name = "Xiaomi MiMo (小米大模型开放平台)"
-supported_wires = [ "anthropic" ]
 super_base_url = "https://token-plan-cn.xiaomimimo.com"
 
 [providers.xmplan.wires.anthropic]
@@ -142,7 +136,6 @@ base_url = "https://generativelanguage.googleapis.com/v1beta"
 
 [providers.mmpg]
 name = "MiniMax PayGo"
-supported_wires = [ "anthropic", "chat" ]
 super_base_url = "https://api.minimaxi.com"
 
 [providers.mmpg.wires.anthropic]
@@ -153,7 +146,6 @@ base_url = "https://api.minimaxi.com/anthropic"
 
 [providers.mmplan]
 name = "MiniMax Plan"
-supported_wires = [ "anthropic", "chat" ]
 super_base_url = "https://api.minimaxi.com"
 
 [providers.mmplan.wires.anthropic]
@@ -164,7 +156,6 @@ base_url = "https://api.minimaxi.com/anthropic"
 
 [providers.deepseek]
 name = "DeepSeek"
-supported_wires = [ "anthropic", "chat" ]
 super_base_url = "https://api.deepseek.com"
 
 [providers.deepseek.wires.anthropic]
@@ -175,7 +166,6 @@ base_url = "https://api.deepseek.com/anthropic"
 
 [providers.groq]
 name = "Groq"
-supported_wires = [ "anthropic", "chat" ]
 super_base_url = "https://api.groq.com/openai"
 
 [providers.groq.wires.anthropic]
@@ -191,7 +181,6 @@ expose_upstream = true
 
 [providers.openrouter]
 name = "OpenRouter"
-supported_wires = [ "anthropic" ]
 super_base_url = "https://openrouter.ai/api"
 
 [providers.openrouter.models.meta-llama-3-3-70b]
@@ -202,18 +191,39 @@ expose_upstream = true
 upstream = "qwen/qwen-2.5-72b-instruct"
 expose_upstream = true
 
+
 [providers.wodelou]
-supported_wires = [ "anthropic" ]
-models_url = "https://app-token.wodelou.cn/api/v3/models"
-super_base_url = "https://app-token.wodelou.cn/api/anthropic"
+models_url = "https://token.wodelou.cn/api/v3/models"
+[providers.wodelou.models]
+exclude = [ "cosyvoice-*", "omnihuman-*", "typesafe/jev-*"]
+[providers.wodelou.wires.anthropic]
+base_url = "https://token.wodelou.cn/api/anthropic"
+
+# These are base URLs; Pi appends the operation paths.
+[providers.wodelou.wires.chat]
+base_url = "https://token.wodelou.cn/api/v3"
+
+[providers.wodelou.wires.responses]
+base_url = "https://token.wodelou.cn/api/v3"
 
 [providers.gzlangze]
-supported_wires = [ "anthropic" ]
 models_url = "https://token.gzlangze.cn/api/v3/models"
-super_base_url = "https://token.gzlangze.cn/api/anthropic"
+
+[providers.gzlangze.models]
+exclude = [ "cosyvoice-*", "omnihuman-*", "typesafe/jev-*"]
+
+[providers.gzlangze.wires.anthropic]
+base_url = "https://token.gzlangze.cn/api/anthropic"
+
+# These are base URLs; Pi appends the operation paths.
+[providers.gzlangze.wires.chat]
+base_url = "https://token.gzlangze.cn/api/v3"
+
+[providers.gzlangze.wires.responses]
+base_url = "https://token.gzlangze.cn/api/v3"
+
 
 [providers.cmcc]
-supported_wires = [ "anthropic", "chat" ]
 super_base_url = "https://vip.moma.cmecloud.cn"
 
 [providers.cmcc.wires.chat]

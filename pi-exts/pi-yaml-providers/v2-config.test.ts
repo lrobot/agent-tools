@@ -113,7 +113,7 @@ test("instances normalize arrays, defaults, profiles, and boolean wire syntax id
   expect(booleanDoc.instances.work).toEqual(arrayDoc.instances.work);
   expect(arrayDoc.instances.work).toMatchObject({
     wires: ["chat", "responses"],
-    primary_wire: "chat",
+    primary_wire: undefined,
     pi_profile: ["default"],
     models: { include: [], exclude: [] },
   });
@@ -134,13 +134,75 @@ test("single-wire instances can omit wires and multi-wire omissions fail safely"
     },
   }, providers);
   expect(doc.instances.one.wires).toEqual(["chat"]);
-  expect(doc.instances.one.primary_wire).toBe("chat");
+  expect(doc.instances.one.primary_wire).toBeUndefined();
   expect(() => normalizeV2Instances({
     version: 2,
     instances: {
       ambiguous: { provider_name: "multi", secret_key_name: "ambiguous" },
     },
   }, providers)).toThrow(/required for a multi-wire provider/);
+});
+
+test("global default_wires intersect provider support and allow explicit overrides", () => {
+  const doc = normalizeV2Providers({
+    version: 2,
+    defaults: {
+      supported_wires: ["anthropic", "chat", "responses"],
+      default_wires: ["anthropic", "chat", "responses"],
+    },
+    providers: {
+      chatOnly: {
+        supported_wires: ["chat"],
+        wires: { chat: { base_url: "https://chat.example/v1" } },
+      },
+      implicitChat: {
+        wires: { chat: { base_url: "https://implicit-chat.example/v1" } },
+      },
+      dual: { super_base_url: "https://dual.example.com", supported_wires: ["anthropic", "chat"] },
+      triple: { super_base_url: "https://triple.example.com" },
+      custom: {
+        super_base_url: "https://custom.example.com",
+        default_wires: ["chat"],
+      },
+    },
+  });
+  expect(doc.providers.chatOnly.supported_wires).toEqual(["chat"]);
+  expect(doc.providers.implicitChat.supported_wires).toEqual(["chat"]);
+  expect(doc.providers.triple.supported_wires).toEqual(["anthropic", "chat", "responses"]);
+  expect(doc.providers.chatOnly.default_wires).toEqual(["chat"]);
+  expect(doc.providers.implicitChat.default_wires).toEqual(["chat"]);
+  expect(doc.providers.dual.default_wires).toEqual(["anthropic", "chat"]);
+  expect(doc.providers.triple.default_wires).toEqual(["anthropic", "chat", "responses"]);
+  expect(doc.providers.custom.default_wires).toEqual(["chat"]);
+
+  const instances = normalizeV2Instances({
+    version: 2,
+    instances: {
+      one: { provider_name: "chatOnly", secret_key_name: "one" },
+      two: { provider_name: "dual", secret_key_name: "two" },
+      three: { provider_name: "triple", secret_key_name: "three" },
+    },
+  }, doc.providers).instances;
+  expect(instances.one.wires).toEqual(["chat"]);
+  expect(instances.two.wires).toEqual(["anthropic", "chat"]);
+  expect(instances.three.wires).toEqual(["anthropic", "chat", "responses"]);
+});
+
+test("provider models.exclude is a reserved filter, not a model definition", () => {
+  const provider = normalizeV2Providers({
+    version: 2,
+    providers: {
+      example: {
+        super_base_url: "https://api.example.com",
+        models: {
+          exclude: ["cosyvoice-*", "omnihuman-*"],
+          fast: { upstream: "vendor/gpt" },
+        },
+      },
+    },
+  }).providers.example;
+  expect(provider.model_exclude).toEqual(["cosyvoice-*", "omnihuman-*"]);
+  expect(provider.models.map((model) => model.publicId)).toEqual(["fast"]);
 });
 
 test("wire_selection can be inherited from defaults and overridden per provider", () => {
@@ -171,6 +233,25 @@ test("strict validation catches unknown fields and unsupported model wires", () 
       },
     },
   })).toThrow(/not in provider supported_wires/);
+});
+
+test("full operation URLs are rejected with the correct base URL suggestion", () => {
+  const cases = [
+    ["chat", "https://gateway.example/api/v3/chat/completions", "https://gateway.example/api/v3"],
+    ["responses", "https://gateway.example/api/v3/responses", "https://gateway.example/api/v3"],
+    ["anthropic", "https://gateway.example/api/anthropic/v1/messages", "https://gateway.example/api/anthropic"],
+  ] as const;
+  for (const [wire, fullUrl, expectedBase] of cases) {
+    expect(() => normalizeV2Providers({
+      version: 2,
+      providers: {
+        example: {
+          supported_wires: [wire],
+          wires: { [wire]: { base_url: fullUrl } },
+        },
+      },
+    })).toThrow(`use \"${expectedBase}\"`);
+  }
 });
 
 test("TOML and versioned YAML normalize to identical providers and instances", () => {

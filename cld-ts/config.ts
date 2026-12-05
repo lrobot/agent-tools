@@ -82,7 +82,7 @@ export function loadCldProviderConfig(
       policy: {
         rules: provider.models,
         include: inst.models.include,
-        exclude: inst.models.exclude,
+        exclude: [...provider.model_exclude, ...inst.models.exclude],
         legacyExclude: inst.pi_models_exclude ?? [],
       },
     };

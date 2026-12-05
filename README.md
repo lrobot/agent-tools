@@ -99,6 +99,12 @@ base URL, Chat/Responses base URLs ending in `/v1`, the default auth style, the
 provider display name, and the models.dev catalog URL. Explicit endpoint fields
 override only their own values. Deriving a URL never enables a wire by itself.
 
+`base_url` is a **base URL, not the final operation URL**. Pi appends
+`/v1/messages` for Anthropic, `/chat/completions` for Chat, and `/responses`
+for Responses. For example, to reach `https://gateway.example/api/v3/responses`,
+set `base_url = "https://gateway.example/api/v3"`. Full operation URLs are
+rejected during validation with a suggestion for the correct base URL.
+
 Each API-key instance chooses its wires:
 
 ```toml
@@ -115,13 +121,26 @@ exclude = ["*-2025-*", "text-embedding-*"]
 ```
 
 - `chat` maps to `openai-completions`; `responses` maps to `openai-responses`.
-- `primary_wire` defaults to the first enabled wire and controls the short Pi
-  provider ID. Non-primary Chat uses `-openai`; Responses uses `-responses`.
+- `primary_wire` is optional. When explicitly set, that wire uses the short
+  instance ID and other wires use suffixes. When omitted, every wire gets a
+  suffix: `-anthropic`, `-openai` for Chat, and `-responses`. It is never
+  inferred from array order.
 - `pi_profile` defaults to `["default"]`. A single-wire instance may omit
   `wires`; `default_wires` can provide an explicit provider-level default.
+  `[defaults] default_wires = ["anthropic", "chat", "responses"]` sets the
+  global fallback, intersected with each provider's `supported_wires` so an
+  unsupported Responses endpoint is never required. Provider-level
+  `default_wires` overrides the global value. `[defaults] supported_wires`
+  similarly sets the global capability ceiling, intersected with resolvable
+  endpoint URLs; it does not itself enable a wire. Provider-level
+  `supported_wires` takes precedence.
 - Model rules default to visible, public name = table key, upstream = table key,
   and the instance's effective wires. `wire_enabled` boolean-table syntax is
   also accepted and normalized to the same wire set.
+- Provider-level exclusions use `[providers.example.models]` with
+  `exclude = ["cosyvoice-*", "omnihuman-*"]`. This reserved key applies to all
+  instances and wires; instance `models.include` / `exclude` then narrows the
+  catalog further for one API key.
 - A custom table key such as `fast` is a true Pi alias. Native request payloads
   still send the official `upstream` ID for all three protocols.
 - `cld` always requires the Anthropic wire for an instance; its picker displays
