@@ -570,6 +570,16 @@ export interface ContextRefEntry {
 
 export interface ContextRefRow extends ContextRefEntry {
   vendor: string;
+  // Input modalities published by models.dev (`modalities.input`): text, image,
+  // pdf, video, audio. Retained because 68% of catalog rows declare image
+  // input, and the image flag is the only authoritative vision signal for
+  // providers whose own /models listing omits capabilities.
+  input?: string[];
+  // `attachment` is a broader signal (audio/PDF attachments also count), so it
+  // is kept separate from `image` rather than folded into it.
+  attachment?: boolean;
+  toolCall?: boolean;
+  reasoning?: boolean;
 }
 
 export type ContextRefCatalog = Map<string, ContextRefRow[]>;
@@ -582,9 +592,20 @@ export function parseContextRefCatalog(body: string): ContextRefCatalog {
     for (const [modelId, m] of Object.entries(models as Record<string, any>)) {
       const context = toNumber(m?.limit?.context);
       const output = toNumber(m?.limit?.output);
-      if (context === undefined && output === undefined) continue;
+      const input = Array.isArray(m?.modalities?.input)
+        ? m.modalities.input.filter((value: unknown): value is string => typeof value === "string")
+        : undefined;
+      if (context === undefined && output === undefined && !input?.length) continue;
       const list = byModel.get(modelId) ?? [];
-      list.push({ vendor, context, output });
+      list.push({
+        vendor,
+        context,
+        output,
+        ...(input?.length ? { input } : {}),
+        ...(typeof m?.attachment === "boolean" ? { attachment: m.attachment } : {}),
+        ...(typeof m?.tool_call === "boolean" ? { toolCall: m.tool_call } : {}),
+        ...(typeof m?.reasoning === "boolean" ? { reasoning: m.reasoning } : {}),
+      });
       byModel.set(modelId, list);
     }
   }

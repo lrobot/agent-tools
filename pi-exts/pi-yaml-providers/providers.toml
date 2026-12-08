@@ -212,6 +212,36 @@ models_url = "https://token.gzlangze.cn/api/v3/models"
 [providers.gzlangze.models]
 exclude = [ "cosyvoice-*", "omnihuman-*", "typesafe/jev-*"]
 
+# The gateway invents these ids, so the catalog has no row for them. Map each
+# to the upstream model whose capability metadata is authoritative.
+
+[providers.gzlangze.models."cmcc-dsv41017-free"]
+catalog_id = "deepseek/deepseek-v4.1-flash"
+
+[providers.gzlangze.models."CMCC/deepseek-v4.1-flash-1017"]
+catalog_id = "deepseek/deepseek-v4.1-flash-1017"
+
+[providers.gzlangze.models."LLM/deepseek-v4.1-flash-1017"]
+catalog_id = "deepseek/deepseek-v4.1-flash-1017"
+
+[providers.gzlangze.models."cmcc-glm-5.3"]
+catalog_id = "zhipuai/glm-5.3"
+
+[providers.gzlangze.models."TC/glm-5.3"]
+catalog_id = "zhipuai/glm-5.3"
+
+[providers.gzlangze.models."kimi-k3.1-pro"]
+catalog_id = "moonshotai/kimi-k3.1-pro"
+
+[providers.gzlangze.models."Test/kimi-k3.1-pro"]
+catalog_id = "moonshotai/kimi-k3.1-pro"
+
+[providers.gzlangze.models."hxc-kimi-k3"]
+catalog_id = "moonshotai/kimi-k3"
+
+[providers.gzlangze.models."hxc-kimi-k3.1-pro"]
+catalog_id = "moonshotai/kimi-k3.1-pro"
+
 [providers.gzlangze.wires.anthropic]
 base_url = "https://token.gzlangze.cn/api/anthropic"
 

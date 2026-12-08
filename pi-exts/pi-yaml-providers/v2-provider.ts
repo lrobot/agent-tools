@@ -16,6 +16,11 @@ import { getModelIds, type FetchModelsFn } from "./models";
 import { getSecret } from "./secrets";
 import { createAliasPayloadStream } from "./alias-stream";
 import {
+  inputModalities,
+  resolveCapabilities,
+  type ResolvedCapabilities,
+} from "../../ts-lib/capability";
+import {
   matchesSimpleGlob,
   type V2Instance,
   type V2ModelRule,
@@ -95,6 +100,7 @@ interface Candidate {
 
 interface VisibleCandidate extends Candidate {
   details: DetailedResolvedLimits;
+  caps: ResolvedCapabilities;
   wires: WireName[];
 }
 
@@ -141,15 +147,14 @@ export function v2ProviderRegistrationId(
   return `${instanceName}-${WIRE_SUFFIX[wire]}`;
 }
 
-function modelConfig(candidate: VisibleCandidate) {
-  const { rule, live, details } = candidate;
+function modelConfig(candidate: VisibleCandidate, caps: ResolvedCapabilities) {
+  const { rule, details } = candidate;
   const fuzzy = details.context.fuzzy || details.output.fuzzy;
-  const images = rule.image_input ?? live.images;
   return {
     id: rule.publicId,
     name: fuzzy ? `${rule.name} ~` : rule.name,
-    reasoning: rule.reasoning ?? live.reasoning ?? false,
-    input: images ? ["text", "image"] : ["text"],
+    reasoning: caps.reasoning.value,
+    input: inputModalities(caps),
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: details.context.value,
     maxTokens: details.output.value,
@@ -272,6 +277,16 @@ export async function buildV2ProviderConfig(
       continue;
     }
 
+    const caps = resolveCapabilities(rule.upstream, {
+      catalog,
+      catalogVendor: provider.catalog_vendor,
+      catalogId: rule.catalog_id,
+      explicit: {
+        image: rule.image_input,
+        reasoning: rule.reasoning,
+      },
+      live: { image: candidate.live.images, reasoning: candidate.live.reasoning },
+    });
     const details = resolveModelLimitsDetailed(rule.upstream, {
       table: opts.limitsTable ?? EMPTY_LIMITS_TABLE,
       provider: provider.key,
@@ -286,7 +301,7 @@ export async function buildV2ProviderConfig(
       catalogRows.push({ ...hiddenCatalogRow(instanceName, candidate, "non-chat", discovered.source, wires), details });
       continue;
     }
-    const visibleCandidate = { ...candidate, details, wires };
+    const visibleCandidate = { ...candidate, details, caps, wires };
     visible.push(visibleCandidate);
     catalogRows.push({
       instance: instanceName,
@@ -323,7 +338,7 @@ export async function buildV2ProviderConfig(
         apiKey: secret.value,
         api: PI_API[wire],
         authHeader: endpoint.auth === "bearer",
-        models: groupModels.map(modelConfig),
+        models: groupModels.map((candidate) => modelConfig(candidate, candidate.caps)),
         ...(hasAliases ? { streamSimple: createAliasPayloadStream(aliases) } : {}),
       },
     }];

@@ -191,6 +191,44 @@ The generic `config:migrate` command deliberately refuses to auto-convert
 unversioned legacy YAML; only `config:migrate:legacy` understands the legacy
 compatibility mapping.
 
+## Model capability resolution
+
+Limits and capabilities are separate ladders. `ts-lib/limits.ts` resolves
+context/output; `ts-lib/capability.ts` resolves `image`, `toolCall`, and
+`reasoning` with per-field provenance:
+
+| # | stage | source |
+|---|---|---|
+| 1 | provider model rule `image_input` / `reasoning` | explicit |
+| 2 | live `/models` capability field | live |
+| 3 | `catalog_id` mapping into models.dev | catalog-id |
+| 4 | exact upstream id in models.dev | catalog |
+| 5 | conservative text-only | default |
+
+models.dev is the practical authority here because the official OpenAI
+`/v1/models` publishes only `id`/`object`/`created`/`owned_by`, and most reseller
+gateways publish even less. The catalog projection now keeps
+`modalities.input`, `attachment`, `tool_call`, and `reasoning` alongside the
+limits, so 6,820 of 10,013 catalog rows contribute real modality data.
+
+Two rules keep this honest:
+
+- Image support requires `modalities.input` to contain `image`. A bare
+  `attachment: true` is not evidence of vision: models.dev also sets it for
+  audio and PDF attachments (148 such rows), so it is only used when no modality
+  list exists at all.
+- Pricing fields are never capability evidence. A gateway advertising
+  `image_input_price_per_million_tokens` for a model the catalog lists as
+  text-only (`glm-5.3` is exactly this case) must not be read as visual support.
+
+Gateway-invented model ids need a `catalog_id` mapping, otherwise nothing can
+name their capabilities:
+
+```toml
+[providers.gzlangze.models."cmcc-dsv41017-free"]
+catalog_id = "deepseek/deepseek-v4.1-flash"
+```
+
 ## cld context-window detection
 
 `_modelselect` detects each model's real context window and persists it:
