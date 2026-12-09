@@ -226,6 +226,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import {
+  CONTEXT_REF_CACHE_SCHEMA_VERSION,
   getContextRefSync,
   readContextRefCache,
   resolveClaudeContextWindow,
@@ -283,7 +284,11 @@ test("getContextRefSync falls back to a stale cache with a warning on fetch fail
     const file = path.join(dir, "_context_ref_https_example_com_api_json.json");
     require("fs").writeFileSync(
       file,
-      JSON.stringify({ fetchedAt: stale.fetchedAt - 48 * 60 * 60 * 1000, catalog: Object.fromEntries(stale.catalog) }),
+      JSON.stringify({
+        fetchedAt: stale.fetchedAt - 48 * 60 * 60 * 1000,
+        schemaVersion: CONTEXT_REF_CACHE_SCHEMA_VERSION,
+        catalog: Object.fromEntries(stale.catalog),
+      }),
     );
     const r = getContextRefSync("https://example.com/api.json", {
       cacheDir: dir,
@@ -291,6 +296,34 @@ test("getContextRefSync falls back to a stale cache with a warning on fetch fail
     });
     expect(r.catalog.get("m")?.[0]?.context).toBe(262144);
     expect(r.warning).toContain("stale cache");
+  });
+});
+
+test("a cache written before the capability columns is treated as absent", () => {
+  withTempCacheDir((dir) => {
+    const file = path.join(dir, "_context_ref_https_example_com_api_json.json");
+    require("fs").writeFileSync(file, JSON.stringify({
+      fetchedAt: Date.now(),
+      // No schemaVersion, rows carry only vendor/context/output - exactly what
+      // the pre-capability build wrote. Serving it would report every model as
+      // text-only, so it must be refetched.
+      catalog: { m: [{ vendor: "v", context: 262144, output: 8192 }] },
+    }));
+    expect(readContextRefCache(dir, "https://example.com/api.json")).toBeNull();
+
+    let calls = 0;
+    const r = getContextRefSync("https://example.com/api.json", {
+      cacheDir: dir,
+      fetchFn: () => {
+        calls++;
+        return { ok: true, catalog: fakeCatalog(), url: "u" };
+      },
+    });
+    expect(calls).toBe(1);
+    expect(r.catalog.size).toBe(1);
+    // The rewritten file now carries the current schema version.
+    const rewritten = JSON.parse(require("fs").readFileSync(file, "utf8"));
+    expect(rewritten.schemaVersion).toBe(CONTEXT_REF_CACHE_SCHEMA_VERSION);
   });
 });
 

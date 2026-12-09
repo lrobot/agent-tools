@@ -691,7 +691,15 @@ function contextRefCacheFile(cacheDir: string, url: string): string {
 export interface ContextRefCacheEntry {
   fetchedAt: number;
   catalog: ContextRefCatalog;
+  // Cache format version. Bumped whenever the persisted row shape changes, so a
+  // stale file is refetched instead of silently serving rows that lack the new
+  // fields. Version 2 added modality/capability columns; version 1 files still
+  // parse for limits but would make every model look text-only, which is worse
+  // than one extra download.
+  schemaVersion?: number;
 }
+
+export const CONTEXT_REF_CACHE_SCHEMA_VERSION = 2;
 
 // Cache rows carry the vendor since the format change that added
 // ContextRefRow. Files written by an older build hold rows without it; those
@@ -720,9 +728,15 @@ export function readContextRefCache(cacheDir: string, url: string): ContextRefCa
     if (typeof parsed?.fetchedAt !== "number" || typeof parsed?.catalog !== "object" || parsed.catalog === null) {
       return null;
     }
+    // A file written by an older build is treated as absent: its rows predate
+    // the capability columns, and quietly reading it would report every model
+    // as text-only with no way to tell that from a real answer.
+    const version = typeof parsed.schemaVersion === "number" ? parsed.schemaVersion : 1;
+    if (version < CONTEXT_REF_CACHE_SCHEMA_VERSION) return null;
     return {
       fetchedAt: parsed.fetchedAt,
       catalog: readCatalogRows(parsed.catalog),
+      schemaVersion: version,
     };
   } catch {
     return null;
@@ -732,7 +746,14 @@ export function readContextRefCache(cacheDir: string, url: string): ContextRefCa
 export function writeContextRefCache(cacheDir: string, url: string, catalog: ContextRefCatalog): void {
   mkdirSync(cacheDir, { recursive: true });
   const file = contextRefCacheFile(cacheDir, url);
-  writeFileSync(file, JSON.stringify({ fetchedAt: Date.now(), catalog: Object.fromEntries(catalog) }, null, 2));
+  writeFileSync(
+    file,
+    JSON.stringify({
+      fetchedAt: Date.now(),
+      schemaVersion: CONTEXT_REF_CACHE_SCHEMA_VERSION,
+      catalog: Object.fromEntries(catalog),
+    }, null, 2),
+  );
 }
 
 export interface GetContextRefSyncOptions {

@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import path from "path";
+import { CONTEXT_REF_CACHE_SCHEMA_VERSION } from "../../ts-lib/lib";
 import type { ContextRefCatalog, ContextRefRow, LiveModel } from "../../ts-lib/lib";
 
 export interface CacheEntry {
@@ -51,6 +52,10 @@ export function readContextRefCache(cacheDir: string, url: string): ContextRefCa
     if (typeof parsed?.fetchedAt !== "number" || typeof parsed?.catalog !== "object" || parsed.catalog === null) {
       return null;
     }
+    // Older files predate the modality/capability columns. Reading one would
+    // make every model look text-only, so treat it as a miss and refetch.
+    const version = typeof parsed.schemaVersion === "number" ? parsed.schemaVersion : 1;
+    if (version < CONTEXT_REF_CACHE_SCHEMA_VERSION) return null;
     const catalog: ContextRefCatalog = new Map(
       Object.entries(parsed.catalog as Record<string, ContextRefRow[]>),
     );
@@ -63,5 +68,12 @@ export function readContextRefCache(cacheDir: string, url: string): ContextRefCa
 export function writeContextRefCache(cacheDir: string, url: string, catalog: ContextRefCatalog): void {
   mkdirSync(cacheDir, { recursive: true });
   const file = contextRefCacheFile(cacheDir, url);
-  writeFileSync(file, JSON.stringify({ fetchedAt: Date.now(), catalog: Object.fromEntries(catalog) }, null, 2));
+  writeFileSync(
+    file,
+    JSON.stringify({
+      fetchedAt: Date.now(),
+      schemaVersion: CONTEXT_REF_CACHE_SCHEMA_VERSION,
+      catalog: Object.fromEntries(catalog),
+    }, null, 2),
+  );
 }
