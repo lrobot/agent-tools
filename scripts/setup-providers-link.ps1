@@ -1,53 +1,43 @@
 # Windows half of the `setup-providers-link` task; setup-providers-link.sh
-# beside this file is the POSIX half. Creates the per-machine link that lets
-# the cld binary and the yaml-providers pi extension find providers.yaml
-# without any machine-specific absolute path in the code:
+# beside this file is the POSIX half.
 #
-#   %USERPROFILE%\.local\bin\providers.yaml -> <this repo>\pi-exts\pi-yaml-providers\providers.yaml
+# There is nothing to link any more. Provider config (providers.toml,
+# model_limits.toml) is package data: the extension reads it from the package
+# directory Pi actually loaded, and cld reads it from the directory baked into
+# its binary at build time. Instance config stays a home-dir dotfile:
+# %USERPROFILE%\.agent_instances.toml.
 #
-# Uses a directory-style junction target equivalent for a single file: on
-# Windows a file symlink is created (developer mode or admin allows this);
-# when symlinks are unavailable, fall back to copying the file (stale-copy
-# caveat: re-run this task after editing providers.yaml). Override with
-# AGENT_PROVIDERS_CONFIG (generic) or AGENT_PROVIDERS_YAML (legacy).
+# This task used to create %USERPROFILE%\.local\bin\providers.toml ->
+# <repo>\providers.toml. That extra hop could point at a different checkout
+# than the loaded extension, so it was removed. Re-running this task now cleans
+# up a leftover link from an older install instead of creating one.
 $ErrorActionPreference = 'Stop'
 
-$repoRoot = Split-Path -Parent $PSScriptRoot
-$configDir = Join-Path $repoRoot 'pi-exts\pi-yaml-providers'
-$tomlSrc = Join-Path $configDir 'providers.toml'
-$yamlSrc = Join-Path $configDir 'providers.yaml'
-$destDir = Join-Path $HOME '.local\bin'
-if ((Test-Path $tomlSrc) -and (Test-Path $yamlSrc)) {
-    Write-Error "Both $tomlSrc and $yamlSrc exist; select one explicitly with AGENT_PROVIDERS_CONFIG."
-}
-if (Test-Path $tomlSrc) {
-    $src = $tomlSrc
-    $dest = Join-Path $destDir 'providers.toml'
-    $otherDest = Join-Path $destDir 'providers.yaml'
-} else {
-    $src = $yamlSrc
-    $dest = Join-Path $destDir 'providers.yaml'
-    $otherDest = Join-Path $destDir 'providers.toml'
-}
-if (Test-Path $otherDest) {
-    Write-Error "$otherDest would make YAML/TOML discovery ambiguous. Move it aside or set AGENT_PROVIDERS_CONFIG explicitly."
-}
+$profileHome = $HOME
+$candidates = @(
+    (Join-Path $profileHome '.local\bin\providers.toml'),
+    (Join-Path $profileHome '.local\bin\providers.yaml')
+)
 
-New-Item -ItemType Directory -Force $destDir | Out-Null
-
-if (Test-Path $dest) {
-    $item = Get-Item $dest -Force
-    if ($item.LinkType -eq 'SymbolicLink' -and $item.Target -eq $src) {
-        Write-Output "$dest already linked"
-        exit 0
+$removedAny = $false
+foreach ($legacy in $candidates) {
+    if (-not (Test-Path $legacy)) { continue }
+    $item = Get-Item $legacy -Force
+    if ($item.LinkType -eq 'SymbolicLink' -and $item.Target -match 'pi-yaml-providers[\\/]providers\.') {
+        Remove-Item $legacy -Force
+        Write-Output "removed obsolete link $legacy -> $($item.Target)"
+        $removedAny = $true
+    } else {
+        Write-Warning "$legacy is not an obsolete provider-package link; left untouched"
     }
-    Write-Error "$dest exists and is not the expected symlink to $src. Remove it or set AGENT_PROVIDERS_CONFIG to override."
 }
 
-try {
-    New-Item -ItemType SymbolicLink -Path $dest -Target $src | Out-Null
-    Write-Output "linked $dest -> $src"
-} catch {
-    Copy-Item $src $dest
-    Write-Warning "symlinks unavailable (enable Developer Mode for symlink privileges); copied instead. Re-run after editing providers.yaml."
+if (-not $removedAny) {
+    Write-Output 'no provider-config link needed: config is read from the extension package'
+}
+
+$instancesToml = Join-Path $profileHome '.agent_instances.toml'
+$instancesYaml = Join-Path $profileHome '.agent_instances.yaml'
+if (-not (Test-Path $instancesToml) -and -not (Test-Path $instancesYaml)) {
+    Write-Warning 'no ~/.agent_instances.toml yet; copy pi-exts/pi-yaml-providers/instances.example.toml and edit it'
 }

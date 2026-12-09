@@ -315,10 +315,21 @@ function runModelSelect(binDir: string, instance: string, provider: string, prov
   }
 }
 
+// Directory holding providers.toml/model_limits.toml for this build. Baked in
+// by cld-ts/build.ts (a compiled binary has no module directory to inspect);
+// AGENT_PROVIDER_CONFIG_DIR overrides it for a relocated checkout.
+declare const __PROVIDER_CONFIG_DIR__: string | undefined;
+
+function providerConfigDir(): string | undefined {
+  const override = process.env.AGENT_PROVIDER_CONFIG_DIR;
+  if (override) return override;
+  return typeof __PROVIDER_CONFIG_DIR__ === "string" ? __PROVIDER_CONFIG_DIR__ : undefined;
+}
+
 // ── main ──────────────────────────────────────────────────────────────────
 function main(): void {
   const binDir = path.dirname(process.execPath);
-  const providersYaml = resolveProvidersYaml();
+  const providersYaml = resolveProvidersYaml(providerConfigDir());
   const instancesYaml = resolveInstancesYaml();
 
   const argv = process.argv.slice(2);

@@ -41,16 +41,18 @@ test("generic config env overrides retain explicit TOML paths", () => {
 });
 
 test("model limits discover TOML and reject ambiguous YAML/TOML pairs", () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "agent-config-paths-"));
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "agent-config-paths-")));
   const providers = path.join(dir, "providers.toml");
-  const yaml = path.join(realpathSync(dir), "model_limits.yaml");
-  const toml = path.join(realpathSync(dir), "model_limits.toml");
+  const yaml = path.join(dir, "model_limits.yaml");
+  const toml = path.join(dir, "model_limits.toml");
   writeFileSync(providers, "version = 2\n");
-  expect(resolveModelLimitsConfig(providers)).toBe(yaml);
+  // The resolver takes the provider package directory, not the provider file:
+  // model_limits sits beside it and is package data.
+  expect(resolveModelLimitsConfig(dir)).toBe(yaml);
   writeFileSync(toml, "global = {}\n");
-  expect(resolveModelLimitsConfig(providers)).toBe(toml);
+  expect(resolveModelLimitsConfig(dir)).toBe(toml);
   writeFileSync(yaml, "global: {}\n");
-  expect(() => resolveModelLimitsConfig(providers)).toThrow(/ambiguous configuration/);
+  expect(() => resolveModelLimitsConfig(dir)).toThrow(/ambiguous configuration/);
 });
 
 test("yq converts TOML documents to JSON for dependency-free cld parsing", () => {

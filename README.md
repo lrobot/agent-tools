@@ -30,7 +30,7 @@ agent-tools/
 |---|---|
 | `~/.local/bin/cld(.exe)` | built launcher binary (build.ts output) |
 | `~/.local/bin/cld.*.yaml` | per-instance configs (cld resolves them relative to the binary) |
-| `~/.local/bin/providers.{yaml,toml}` | symlink -> matching provider config in `pi-exts/pi-yaml-providers` |
+| `pi-exts/pi-yaml-providers/providers.toml` | provider config, read from the package the extension loaded (no symlink) |
 | `~/.agent_instances.{yaml,toml}` | instance definitions, synced between machines via dotfiles |
 
 Generic env overrides: `AGENT_PROVIDERS_CONFIG`, `AGENT_INSTANCES_CONFIG`,

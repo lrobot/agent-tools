@@ -1,6 +1,5 @@
 import os from "os";
 import path from "path";
-import { realpathSync } from "fs";
 import { parse as parseYaml } from "yaml";
 import {
   isInstanceInProfile,
@@ -18,6 +17,7 @@ import {
 } from "./config";
 import { getModelIds } from "./models";
 import { getSecret } from "./secrets";
+import { providerConfigDir } from "./provider-config-location";
 import {
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_MAX_TOKENS,
@@ -46,20 +46,11 @@ import {
   type V2ResolvedRow,
 } from "./v2-provider";
 
-// Cross-machine config locations: instances live in a home-dir dotfile;
-// providers live in this repo and are reached through a per-machine YAML/TOML
-// symlink created by setup-providers-link.
+// Provider config is package data: it is read from the directory of the
+// extension Pi actually loaded, so the file that runs is the file that is
+// parsed. Instance config remains a per-machine home-dir dotfile.
 const CACHE_DIR = process.env.AGENT_PROVIDER_CACHE_DIR || path.join(os.homedir(), ".cache", "yaml-providers");
-// realpathSync keeps companion files beside the repo config rather than beside
-// its ~/.local/bin symlink. Fall back to the raw path when it is missing.
-const PROVIDERS_CONFIG = (() => {
-  const p = resolveProvidersYaml();
-  try {
-    return realpathSync(p);
-  } catch {
-    return p;
-  }
-})();
+const PROVIDERS_CONFIG = resolveProvidersYaml(providerConfigDir());
 // Legacy global excludes remain in config.yaml beside the provider config.
 const CONFIG_YAML = path.join(path.dirname(PROVIDERS_CONFIG), "config.yaml");
 const INSTANCES_CONFIG = resolveInstancesYaml();
@@ -290,7 +281,7 @@ export default async function (pi: any) {
         `provider/instance config versions must match (providers=v${providerVersion}, instances=v${instanceVersion})`,
       );
     }
-    const limitsPath = resolveModelLimitsYaml(PROVIDERS_CONFIG);
+    const limitsPath = resolveModelLimitsYaml(path.dirname(PROVIDERS_CONFIG));
     const shared = {
       globalExcludes: loadExcludeModels(CONFIG_YAML),
       limitsTable: loadModelLimitsTable(limitsPath, structuredParserForFile(limitsPath)),

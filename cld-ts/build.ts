@@ -9,6 +9,11 @@ import path from "path";
 
 const here = import.meta.dir;
 const entry = path.join(here, "core.ts");
+// The compiled binary cannot use import.meta.dir (no module graph survives
+// compilation), so the provider package directory is baked in at build time.
+// cld needs it because providers.toml/model_limits.toml are package data now,
+// not a ~/.local/bin symlink target. --define replaces the identifier below.
+const providersDir = path.join(path.dirname(here), "pi-exts", "pi-yaml-providers");
 // Output lands in the per-machine user bin dir (~/.local/bin, i.e.
 // %USERPROFILE%\.local\bin on Windows) rather than beside the sources:
 // core.ts resolves its instance yamls (cld.*.yaml) relative to the binary,
@@ -39,7 +44,16 @@ if (process.platform === "win32") {
 
 const res = spawnSync(
   "bun",
-  ["build", "--bytecode", "--compile", entry, "--outfile", outfile],
+  [
+    "build",
+    "--bytecode",
+    "--compile",
+    entry,
+    "--outfile",
+    outfile,
+    "--define",
+    `__PROVIDER_CONFIG_DIR__=${JSON.stringify(providersDir)}`,
+  ],
   { stdio: "inherit" },
 );
 

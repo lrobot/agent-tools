@@ -22,9 +22,12 @@ import path from "path";
 // on any machine (mac/Linux today, Windows later):
 //  - instance config is a home-dir dotfile, synced between machines as part of
 //    the personal dotfiles (same path everywhere via os.homedir()).
-//  - provider config lives in this repo (pi-exts/pi-yaml-providers);
-//    the repo may be cloned anywhere per machine, so the resolved path is a
-//    stable per-machine YAML/TOML symlink created by setup-providers-link.
+//  - provider config belongs to the provider package itself: providers.toml
+//    and model_limits.toml ship beside the extension sources. The loaded
+//    module passes its own directory (resolveProviderConfigDir), so the data
+//    that runs is the data that is read. This replaces the older
+//    ~/.local/bin/providers.* symlink indirection, which could silently point
+//    at a different checkout than the plugin actually loaded.
 function resolveStructuredConfigPath(
   genericOverride: string | undefined,
   legacyOverride: string | undefined,
@@ -56,16 +59,31 @@ export function resolveInstancesYaml(): string {
   return resolveInstancesConfig();
 }
 
-export function resolveProvidersConfig(): string {
+/**
+ * Resolve the provider config file.
+ *
+ * `packageDir` is the directory of the provider package that is actually
+ * running (the extension passes its own module directory). Provider config is
+ * package data, so it is read from there by default instead of going through a
+ * per-machine symlink that can drift from the loaded code. `cld` passes its
+ * bundled directory for the same reason.
+ *
+ * Env overrides win, then `packageDir`, then the legacy ~/.local/bin fallback
+ * (kept only so an old install keeps working until it is re-linked).
+ */
+export function resolveProvidersConfig(packageDir?: string): string {
+  const stem = packageDir
+    ? path.join(packageDir, "providers")
+    : path.join(homedir(), ".local", "bin", "providers");
   return resolveStructuredConfigPath(
     process.env.AGENT_PROVIDERS_CONFIG,
     process.env.AGENT_PROVIDERS_YAML,
-    path.join(homedir(), ".local", "bin", "providers"),
+    stem,
   );
 }
 
-export function resolveProvidersYaml(): string {
-  return resolveProvidersConfig();
+export function resolveProvidersYaml(packageDir?: string): string {
+  return resolveProvidersConfig(packageDir);
 }
 
 export const MODEL_VARS = [
@@ -617,8 +635,8 @@ export function parseContextRefCatalog(body: string): ContextRefCatalog {
 // so plain dirname() on the unresolved path would land in ~/.local/bin. Same
 // realpath treatment as CONFIG_YAML in pi-exts/pi-yaml-providers/index.ts,
 // with the raw path as the fallback when the symlink target is missing.
-export function resolveModelLimitsConfig(providersYaml?: string): string {
-  const raw = providersYaml ?? resolveProvidersYaml();
+export function resolveModelLimitsConfig(packageDir?: string): string {
+  const raw = resolveProvidersYaml(packageDir);
   let resolved = raw;
   try {
     resolved = realpathSync(raw);
@@ -630,8 +648,8 @@ export function resolveModelLimitsConfig(providersYaml?: string): string {
   );
 }
 
-export function resolveModelLimitsYaml(providersYaml?: string): string {
-  return resolveModelLimitsConfig(providersYaml);
+export function resolveModelLimitsYaml(packageDir?: string): string {
+  return resolveModelLimitsConfig(packageDir);
 }
 
 function mode(values: number[]): number | undefined {
