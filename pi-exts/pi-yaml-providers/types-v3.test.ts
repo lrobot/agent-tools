@@ -21,7 +21,7 @@ test("the bundled types.toml covers the routes used by real instances", () => {
     "anthropic-only",
     "newapi",
     "openai-only",
-    "same-base",
+    "openrouter",
     "tm",
   ]);
 });
@@ -62,7 +62,7 @@ test("v3 xmplan uses anthropic_base for the anthropic wire only", () => {
     version: 3,
     instances: {
       xmplan: {
-        type: "newapi",
+        type: "openrouter",
         base_url: "https://token-plan-cn.xiaomimimo.com",
         anthropic_base: "/anthropic",
         secret_key_name: "xiaomiplan",
@@ -70,7 +70,7 @@ test("v3 xmplan uses anthropic_base for the anthropic wire only", () => {
       },
     },
   }, types).instances.xmplan;
-  const provider = typeToV2Provider(inst, types.newapi);
+  const provider = typeToV2Provider(inst, types.openrouter);
   expect(provider.wires.anthropic?.base_url).toBe("https://token-plan-cn.xiaomimimo.com/anthropic");
   expect(provider.wires.chat?.base_url).toBe("https://token-plan-cn.xiaomimimo.com/v1");
   expect(provider.wires.responses?.base_url).toBe("https://token-plan-cn.xiaomimimo.com/v1");

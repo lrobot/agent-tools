@@ -19,7 +19,7 @@
 
 对现有 21 个 provider 的 URL 做归并，实际形态如下。
 
-### 2.1 `newapi`（Pi 原生追加路径）
+### 2.1 `openrouter`（Pi 原生追加路径）
 
 特点：`base_url` 就是**域名本身**，Pi 自己追加路径。
 
@@ -32,7 +32,7 @@ anthropic = {base}/v1/messages
 
 覆盖：`globalai`、`cliproxyapi`、`cmcc`、`xiaomi`、`openai`、`anthropic`、`groq` 等。
 
-注意：这正是当前 `base_url` 的**默认派生行为**，所以 `newapi` 是最简单的一类。
+注意：这正是当前 `base_url` 的**默认派生行为**，所以 `openrouter` 是最简单的一类。
 
 ### 2.2 `tm`（tokenmov 风格）
 
@@ -54,9 +54,9 @@ anthropic = {base}/api/anthropic
 |---|---|---|
 | `anthropic-mirror` | `{base}/anthropic`，Chat 复用同一路径 | `kimi`、`mmpg`、`mmplan`、`deepseek` |
 | `anthropic-apps` | `{base}/apps/anthropic` | `aliplan`、`aliyuncs` |
-| `newapi`（变体） | `{base}/v1` + `{base}/anthropic` | `xmplan`（实测三 wire 全支持） |
+| `openrouter`（`anthropic_base`） | `{base}/v1` + `{base}/anthropic` | `xmplan`（实测三 wire 全支持） |
 | `kimicoding` | `{base}` + `/coding/` 尾斜杠、`auth=bearer` | `kimicoding` |
-| `custom` | 逐字段显式配置 | `google`、`openrouter`、`bigmodel`、`volcengine`、`tencent`、`agnes` |
+| `custom` | 逐字段显式配置 | `google`、`bigmodel`、`volcengine`、`tencent`、`agnes` |
 
 ## 3. 类型定义格式
 
@@ -69,7 +69,7 @@ version = 3
 # anthropic_base 是「相对 base 的 anthropic 前缀」：
 #   默认 ""       -> anthropic base = {base}，Pi 追加 /v1/messages
 #   "/anthropic"  -> anthropic base = {base}/anthropic（xmplan 这类）
-[provider_types.newapi]
+[provider_types.openrouter]
 chat      = "{base}/v1"
 responses = "{base}/v1"
 anthropic = "{base}{anthropic_base}"
@@ -265,7 +265,7 @@ mise 只管理**工具二进制**，不管理数据文件。TOML 属于数据，
 
 - **类型漂移**：网关可能改路径。类型 repo 有版本，实例可覆写，避免全局失效。
 - **`kimicoding` 尾斜杠**：`/coding/` 与 `/coding` 实际行为不同，类型需精确保留。
-- **`newapi` 名称歧义**：真实 New API 部署路径可能不同，需以实测为准，不要按名字假设。
+- **类型名只是标签**：`newapi` / `tm` / `openrouter` 不与任何上游产品等价，路径一律以实测为准。
 - **不提供改名**：Pi 内显示名恒等于发给网关的模型 ID；`model_catalog` 只补能力元数据。
 
 ## 10. 已确认的决策
@@ -289,7 +289,7 @@ mise 只管理**工具二进制**，不管理数据文件。TOML 属于数据，
 | 4 | 新格式 `version = 3` |
 | 5 | 模型配置合并为 `[instances.<n>.models.<id>]`，字段为 `model_catalog` + 能力覆写 |
 | 6 | 不提供改名：Pi 显示名恒等于发给网关的模型 ID |
-| 7 | `newapi` 增加 `anthropic_base` 参数，`xmplan` 用 `anthropic_base = "/anthropic"` |
+| 7 | `openrouter` 增加 `anthropic_base` 参数，`xmplan` 用 `anthropic_base = "/anthropic"` |
 | 8 | 现有改名映射（groq/openrouter/tencent）直接删除，未被使用 |
 
 ### `xmplan` 的形态（已实测）

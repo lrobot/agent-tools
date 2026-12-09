@@ -13,7 +13,7 @@ const TYPES = normalizeProviderTypes({
       models: "{base}/api/v3/models",
       supported_wires: ["anthropic", "chat", "responses"],
     },
-    newapi: {
+    openrouter: {
       chat: "{base}/v1",
       responses: "{base}/v1",
       anthropic: "{base}{anthropic_base}",
@@ -34,11 +34,11 @@ function parse(instances: Record<string, unknown>) {
 
 test("minimal instance needs only type, base_url and secret", () => {
   const instances = parse({
-    globalai: { type: "newapi", base_url: "https://globalai.vip", secret_key_name: "globalai" },
+    globalai: { type: "openrouter", base_url: "https://globalai.vip", secret_key_name: "globalai" },
   });
   const inst = instances.globalai;
   expect(inst).toMatchObject({
-    type: "newapi",
+    type: "openrouter",
     baseUrl: "https://globalai.vip",
     secretKeyName: "globalai",
     piProfile: ["default"],
@@ -47,7 +47,7 @@ test("minimal instance needs only type, base_url and secret", () => {
     primaryWire: undefined,
   });
 
-  const provider = typeToV2Provider(inst, TYPES.newapi);
+  const provider = typeToV2Provider(inst, TYPES.openrouter);
   expect(provider.wires.chat).toEqual({ base_url: "https://globalai.vip/v1", auth: "bearer" });
   expect(provider.wires.responses?.base_url).toBe("https://globalai.vip/v1");
   expect(provider.models_url).toBe("https://globalai.vip/v1/models");
@@ -59,14 +59,14 @@ test("minimal instance needs only type, base_url and secret", () => {
 test("anthropic_base is applied only to the anthropic wire", () => {
   const inst = parse({
     xmplan: {
-      type: "newapi",
+      type: "openrouter",
       base_url: "https://token-plan-cn.xiaomimimo.com",
       anthropic_base: "/anthropic",
       secret_key_name: "xiaomiplan",
       wires: ["anthropic", "chat", "responses"],
     },
   }).xmplan;
-  const provider = typeToV2Provider(inst, TYPES.newapi);
+  const provider = typeToV2Provider(inst, TYPES.openrouter);
   expect(provider.wires.anthropic?.base_url).toBe("https://token-plan-cn.xiaomimimo.com/anthropic");
   expect(provider.wires.chat?.base_url).toBe("https://token-plan-cn.xiaomimimo.com/v1");
 });

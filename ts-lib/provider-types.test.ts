@@ -8,7 +8,7 @@ const TYPES = normalizeProviderTypes({
   version: 3,
   provider_types: {
     // base is the domain; Pi appends /chat/completions, /responses, /v1/messages
-    newapi: {
+    openrouter: {
       chat: "{base}/v1",
       responses: "{base}/v1",
       anthropic: "{base}{anthropic_base}",
@@ -50,31 +50,31 @@ const LIVE: Array<{
 }> = [
   {
     label: "globalai",
-    type: "newapi",
+    type: "openrouter",
     baseUrl: "https://globalai.vip",
     expect: { chat: "https://globalai.vip/v1", anthropic: "https://globalai.vip" },
   },
   {
     label: "cliproxyapi",
-    type: "newapi",
+    type: "openrouter",
     baseUrl: "https://llm-proxy.jasm.top",
     expect: { chat: "https://llm-proxy.jasm.top/v1" },
   },
   {
     label: "cmcc",
-    type: "newapi",
+    type: "openrouter",
     baseUrl: "https://vip.moma.cmecloud.cn",
     expect: { chat: "https://vip.moma.cmecloud.cn/v1" },
   },
   {
     label: "xiaomi",
-    type: "newapi",
+    type: "openrouter",
     baseUrl: "https://api.xiaomimimo.com",
     expect: { chat: "https://api.xiaomimimo.com/v1" },
   },
   {
     label: "xmplan",
-    type: "newapi",
+    type: "openrouter",
     baseUrl: "https://token-plan-cn.xiaomimimo.com",
     anthropicBase: "/anthropic",
     expect: {
@@ -162,7 +162,7 @@ for (const current of LIVE) {
 }
 
 test("anthropic_base defaults to empty so newapi keeps the bare domain", () => {
-  const derived = deriveProvider(TYPES.newapi, { baseUrl: "https://api.example.com/" });
+  const derived = deriveProvider(TYPES.openrouter, { baseUrl: "https://api.example.com/" });
   expect(derived.wires.anthropic?.base_url).toBe("https://api.example.com");
   expect(derived.wires.chat?.base_url).toBe("https://api.example.com/v1");
   // Trailing slash on base_url must not produce "//v1".
@@ -191,5 +191,5 @@ test("unknown keys and unknown wires are rejected", () => {
 });
 
 test("empty base_url is rejected rather than silently producing bad URLs", () => {
-  expect(() => deriveProvider(TYPES.newapi, { baseUrl: "   " })).toThrow(/base_url must not be empty/);
+  expect(() => deriveProvider(TYPES.openrouter, { baseUrl: "   " })).toThrow(/base_url must not be empty/);
 });

@@ -21,13 +21,13 @@ version = 3
 #   Only wires listed in `supported_wires` are usable. Enabling a wire for a
 #   specific key is an instance decision, not a type decision.
 
-# ── newapi ───────────────────────────────────────────────────────────────
+# ── openrouter ───────────────────────────────────────────────────────────────
 # The base is the host itself; openai wires live under /v1 and anthropic sits
 # either at the root or behind /anthropic depending on the deployment.
 #
 #   globalai      base=https://globalai.vip                  anthropic_base=""
 #   xmplan        base=https://token-plan-cn.xiaomimimo.com  anthropic_base="/anthropic"
-[provider_types.newapi]
+[provider_types.openrouter]
 chat      = "{base}/v1"
 responses = "{base}/v1"
 anthropic = "{base}{anthropic_base}"
@@ -63,14 +63,14 @@ anthropic = "{base}/apps/anthropic"
 models    = "{base}/compatible-mode/v1/models"
 supported_wires = ["anthropic", "chat"]
 
-# ── same-base ────────────────────────────────────────────────────────────
+# ── newapi ────────────────────────────────────────────────────────────
 # The Anthropic and OpenAI wires share one base URL verbatim; only the appended
 # operation path differs. Common for gateways that route by endpoint.
 #
 #   globalai      base=https://globalai.vip
 #   cliproxyapi   base=https://llm-proxy.jasm.top
 #   cmcc          base=https://vip.moma.cmecloud.cn
-[provider_types.same-base]
+[provider_types.newapi]
 chat      = "{base}"
 responses = "{base}/v1"
 anthropic = "{base}"
