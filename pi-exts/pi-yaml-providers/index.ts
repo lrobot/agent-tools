@@ -35,11 +35,16 @@ import type { ContextRefCatalog, LiveModel } from "../../ts-lib/lib";
 import {
   loadV2Instances,
   loadV2Providers,
+  normalizeProviderTypes,
+  normalizeV3Instances,
+  parseStructuredConfig,
   readConfigVersion,
   structuredParserForFile,
+  typeToV2Provider,
   type V2Instance,
   type V2Provider,
 } from "./v2-config";
+import { resolveProviderTypesPath } from "./provider-types-location";
 import {
   buildV2ProviderConfig,
   type V2CatalogRow,
@@ -274,8 +279,43 @@ export default async function (pi: any) {
   let warnings: string[] = [];
 
   const loadRuntimeConfig = (): RuntimeConfig => {
-    const providerVersion = readConfigVersion(PROVIDERS_CONFIG);
     const instanceVersion = readConfigVersion(INSTANCES_CONFIG);
+    // v3 drops providers.toml entirely: endpoints come from a shared type file.
+    if (instanceVersion === 3) {
+      const typesPath = resolveProviderTypesPath();
+      if (!typesPath) {
+        throw new Error(
+          "v3 instances need provider types, but none was found; " +
+            `looked for ${process.env.AGENT_PROVIDER_TYPES ?? "(AGENT_PROVIDER_TYPES unset)"} ` +
+            "and the ai-info cache / bundled types.toml",
+        );
+      }
+      const types = normalizeProviderTypes(parseStructuredConfig(typesPath)).types;
+      const v3 = normalizeV3Instances(parseStructuredConfig(INSTANCES_CONFIG), types).instances;
+      const limitsPath = resolveModelLimitsYaml(path.dirname(INSTANCES_CONFIG));
+      const shared = {
+        globalExcludes: loadExcludeModels(CONFIG_YAML),
+        limitsTable: loadModelLimitsTable(limitsPath, structuredParserForFile(limitsPath)),
+      };
+      const providers: Record<string, V2Provider> = {};
+      const instances: Record<string, V2Instance> = {};
+      for (const [name, inst] of Object.entries(v3)) {
+        const type = types[inst.type];
+        providers[inst.type] = typeToV2Provider(inst, type);
+        instances[name] = {
+          provider_name: inst.type,
+          secret_key_name: inst.secretKeyName,
+          pi_profile: inst.piProfile,
+          wires: inst.wires,
+          primary_wire: inst.primaryWire,
+          models: { include: inst.modelsInclude, exclude: inst.modelsExclude },
+          pi_models_exclude: inst.legacyExclude,
+        };
+      }
+      return { version: 2, providers, instances, ...shared };
+    }
+
+    const providerVersion = readConfigVersion(PROVIDERS_CONFIG);
     if (providerVersion !== instanceVersion) {
       throw new Error(
         `provider/instance config versions must match (providers=v${providerVersion}, instances=v${instanceVersion})`,

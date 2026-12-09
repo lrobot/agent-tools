@@ -10,6 +10,8 @@ import {
 } from "../../ts-lib/v2-config";
 
 export * from "../../ts-lib/v2-config";
+export * from "../../ts-lib/provider-types";
+export * from "../../ts-lib/instances-v3";
 
 export function parseStructuredText(text: string, filePath: string): unknown {
   const extension = path.extname(filePath).toLowerCase();
@@ -28,7 +30,11 @@ export function parseStructuredConfig(filePath: string): unknown {
 
 export function readConfigVersion(filePath: string): number {
   const raw = parseStructuredConfig(filePath);
-  return typeof raw === "object" && raw !== null && !Array.isArray(raw) && (raw as any).version === 2 ? 2 : 1;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return 1;
+  const version = (raw as any).version;
+  // 3 = type-based instance config (no providers.toml); 2 = providers+instances;
+  // anything else (including files without `version`) is the legacy v1 shape.
+  return version === 3 ? 3 : version === 2 ? 2 : 1;
 }
 
 export function loadV2Providers(filePath: string) {

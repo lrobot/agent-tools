@@ -1,0 +1,94 @@
+version = 3
+
+# Provider types: named API URL layouts.
+#
+# A "type" describes where a gateway puts each wire. An instance then needs only
+# `type` + `base_url`, and every endpoint is derived from this file.
+#
+# CONVENTIONS
+#
+#   {base}            the instance's base_url, with trailing slashes removed
+#   {anthropic_base}  per-instance prefix for the anthropic wire (default "")
+#
+#   Wire values are *base URLs*, not final operation URLs. Pi appends the
+#   operation path itself:
+#       anthropic -> /v1/messages
+#       chat      -> /chat/completions
+#       responses -> /responses
+#   `models` is the one complete URL, because discovery does not go through a
+#   Pi API implementation.
+#
+#   Only wires listed in `supported_wires` are usable. Enabling a wire for a
+#   specific key is an instance decision, not a type decision.
+
+# ── newapi ───────────────────────────────────────────────────────────────
+# The base is the host itself; openai wires live under /v1 and anthropic sits
+# either at the root or behind /anthropic depending on the deployment.
+#
+#   globalai      base=https://globalai.vip                  anthropic_base=""
+#   xmplan        base=https://token-plan-cn.xiaomimimo.com  anthropic_base="/anthropic"
+[provider_types.newapi]
+chat      = "{base}/v1"
+responses = "{base}/v1"
+anthropic = "{base}{anthropic_base}"
+models    = "{base}/v1/models"
+supported_wires = ["anthropic", "chat", "responses"]
+
+# ── tm ───────────────────────────────────────────────────────────────────
+# tokenmov-style gateway: openai wires under /api/v3, anthropic under
+# /api/anthropic. Verified against token.gzlangze.cn and token.wodelou.cn.
+[provider_types.tm]
+chat      = "{base}/api/v3"
+responses = "{base}/api/v3"
+anthropic = "{base}/api/anthropic"
+models    = "{base}/api/v3/models"
+supported_wires = ["anthropic", "chat", "responses"]
+default_wires   = ["anthropic", "chat", "responses"]
+
+# ── anthropic-mirror ─────────────────────────────────────────────────────
+# Providers whose OpenAI-compatible base is also their Anthropic base:
+# /anthropic serves both. Used by Moonshot, MiniMax and DeepSeek.
+[provider_types.anthropic-mirror]
+chat      = "{base}/anthropic"
+anthropic = "{base}/anthropic"
+models    = "{base}/v1/models"
+supported_wires = ["anthropic", "chat"]
+
+# ── anthropic-apps ───────────────────────────────────────────────────────
+# Alibaba Token Plan layout: anthropic under /apps/anthropic, discovery under
+# /compatible-mode/v1.
+[provider_types.anthropic-apps]
+chat      = "{base}/apps/anthropic"
+anthropic = "{base}/apps/anthropic"
+models    = "{base}/compatible-mode/v1/models"
+supported_wires = ["anthropic", "chat"]
+
+# ── same-base ────────────────────────────────────────────────────────────
+# The Anthropic and OpenAI wires share one base URL verbatim; only the appended
+# operation path differs. Common for gateways that route by endpoint.
+#
+#   globalai      base=https://globalai.vip
+#   cliproxyapi   base=https://llm-proxy.jasm.top
+#   cmcc          base=https://vip.moma.cmecloud.cn
+[provider_types.same-base]
+chat      = "{base}"
+responses = "{base}/v1"
+anthropic = "{base}"
+models    = "{base}/v1/models"
+supported_wires = ["anthropic", "chat", "responses"]
+
+# ── anthropic-only ───────────────────────────────────────────────────────
+# Providers that expose Anthropic Messages and nothing else.
+#
+#   openrouter    base=https://openrouter.ai/api
+[provider_types.anthropic-only]
+anthropic = "{base}"
+models    = "{base}/v1/models"
+supported_wires = ["anthropic"]
+
+# ── openai-only ──────────────────────────────────────────────────────────
+# OpenAI Chat Completions only: no anthropic mirror, no responses.
+[provider_types.openai-only]
+chat   = "{base}"
+models = "{base}/v1/models"
+supported_wires = ["chat"]
