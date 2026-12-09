@@ -61,6 +61,12 @@ export interface V3Instance {
   modelsExclude: string[];
   legacyExclude?: string[];
   models: V3ModelEntry[];
+  /**
+   * Auth for the anthropic wire, overriding the type default. Some gateways
+   * want Bearer rather than x-api-key, and saying so here is clearer than a
+   * nested override table for the common case.
+   */
+  auth?: "x-api-key" | "bearer";
   /** Per-field endpoint overrides applied on top of the type. */
   override: Partial<Record<WireName, { base_url?: string; auth?: "x-api-key" | "bearer" }>>;
   overrideModelsUrl?: string;
@@ -201,6 +207,7 @@ export function normalizeV3Instances(
         "models_include",
         "models",
         "pi_models_exclude",
+        "auth",
         "override",
         "models_url",
       ],
@@ -253,6 +260,11 @@ export function normalizeV3Instances(
       ? []
       : stringArray(entry.models_include, `${where}.models_include`);
 
+    const topAuth = entry.auth;
+    if (topAuth !== undefined && topAuth !== "x-api-key" && topAuth !== "bearer") {
+      throw new ConfigValidationError(`${where}.auth: expected x-api-key or bearer`);
+    }
+
     const rawModels = entry.models === undefined ? undefined : requireObject(entry.models, `${where}.models`);
     const override: V3Instance["override"] = {};
     if (entry.override !== undefined) {
@@ -290,6 +302,7 @@ export function normalizeV3Instances(
         ? undefined
         : stringArray(entry.pi_models_exclude, `${where}.pi_models_exclude`),
       models: normalizeModels(rawModels, where),
+      auth: topAuth,
       override,
       overrideModelsUrl: optionalString(entry, "models_url", where),
     };
@@ -332,7 +345,10 @@ export function typeToV2Provider(
     const over = inst.override[wire];
     wires[wire] = {
       base_url: (over?.base_url ?? endpoint.base_url).replace(/\/+$/, ""),
-      auth: over?.auth ?? endpoint.auth ?? (wire === "anthropic" ? "x-api-key" : "bearer"),
+      auth: over?.auth
+        ?? (wire === "anthropic" ? inst.auth : undefined)
+        ?? endpoint.auth
+        ?? (wire === "anthropic" ? "x-api-key" : "bearer"),
     };
   }
 

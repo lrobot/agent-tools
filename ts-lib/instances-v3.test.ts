@@ -179,3 +179,66 @@ test("projection keeps the v2 instance contract for the provider builder", () =>
     pi_models_exclude: ["^text-embedding-"],
   });
 });
+
+test("top-level auth overrides the type default for the anthropic wire", () => {
+  const types = normalizeProviderTypes({
+    version: 3,
+    provider_types: {
+      plain: { anthropic: "{base}", models: "{base}/v1/models", supported_wires: ["anthropic"] },
+    },
+  }).types;
+  const inst = normalizeV3Instances({
+    version: 3,
+    instances: {
+      kimt: {
+        type: "plain",
+        base_url: "https://api.kimi.com/coding",
+        secret_key_name: "kimitoken",
+        wires: ["anthropic"],
+        auth: "bearer",
+      },
+    },
+  }, types).instances.kimt;
+
+  const provider = typeToV2Provider(inst, types.plain);
+  expect(provider.wires.anthropic).toEqual({
+    base_url: "https://api.kimi.com/coding",
+    auth: "bearer",
+  });
+});
+
+test("per-wire override still beats the instance-level auth", () => {
+  const types = normalizeProviderTypes({
+    version: 3,
+    provider_types: {
+      plain: { anthropic: "{base}", supported_wires: ["anthropic"] },
+    },
+  }).types;
+  const inst = normalizeV3Instances({
+    version: 3,
+    instances: {
+      x: {
+        type: "plain",
+        base_url: "https://a.example",
+        secret_key_name: "s",
+        wires: ["anthropic"],
+        auth: "bearer",
+        override: { anthropic: { auth: "x-api-key" } },
+      },
+    },
+  }, types).instances.x;
+  expect(typeToV2Provider(inst, types.plain).wires.anthropic?.auth).toBe("x-api-key");
+});
+
+test("an invalid top-level auth is rejected", () => {
+  const types = normalizeProviderTypes({
+    version: 3,
+    provider_types: { plain: { anthropic: "{base}", supported_wires: ["anthropic"] } },
+  }).types;
+  expect(() => normalizeV3Instances({
+    version: 3,
+    instances: {
+      x: { type: "plain", base_url: "https://a", secret_key_name: "s", wires: ["anthropic"], auth: "basic" },
+    },
+  }, types)).toThrow(/auth: expected x-api-key or bearer/);
+});
