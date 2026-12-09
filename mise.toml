@@ -29,6 +29,11 @@ description = "Remove the obsolete ~/.local/bin provider link (config is read fr
 run = "./scripts/setup-providers-link.sh"
 run_windows = "pwsh -NoProfile -File ./scripts/setup-providers-link.ps1"
 
+[tasks.sync-ai-info]
+description = "Fetch shared provider type definitions into the user cache"
+run = "./scripts/sync-ai-info.sh"
+run_windows = "pwsh -NoProfile -File ./scripts/sync-ai-info.ps1"
+
 [tasks.setup-omp-ext]
 description = "Link the yaml-providers extension into oh-my-pi and install its npm deps"
 run = "./scripts/setup-omp-ext.sh"
@@ -39,7 +44,7 @@ run = "./scripts/publish-pi-ui-multiselect.sh"
 
 [tasks.postinstall-all]
 description = "Run all postinstall setup tasks"
-depends = ["build-cld", "setup-providers-link", "setup-omp-ext"]
+depends = ["build-cld", "setup-providers-link", "sync-ai-info", "setup-omp-ext"]
 
 [hooks]
 postinstall = { task = "postinstall-all" }
