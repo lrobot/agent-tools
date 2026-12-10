@@ -301,9 +301,12 @@ export default async function (pi: any) {
       const instances: Record<string, V2Instance> = {};
       for (const [name, inst] of Object.entries(v3)) {
         const type = types[inst.type];
-        providers[inst.type] = typeToV2Provider(inst, type);
+        // Key by INSTANCE, not type: several instances share one type (five use
+        // anthropic-mirror), and keying by type made the last write win, so an
+        // earlier instance inherited a later one's base URL.
+        providers[name] = typeToV2Provider(inst, type);
         instances[name] = {
-          provider_name: inst.type,
+          provider_name: name,
           secret_key_name: inst.secretKeyName,
           pi_profile: inst.piProfile,
           wires: inst.wires,
