@@ -156,9 +156,20 @@ exclude = ["*-2025-*", "text-embedding-*"]
 Use `/modelcatalog [instance]` to inspect public/upstream IDs, discovery source,
 effective wires, and visibility reasons. `/modelcontext [--missing] [instance]`
 shows context and output limits with independent per-field provenance for v2.
-`/modelreload [instance]` rereads config, refreshes models, and removes only
-stale registration IDs owned by this extension; invalid config leaves the last
-known-good registrations intact.
+`/modelreload [--refresh-catalog] [instance]` rereads config and refreshes
+provider model lists, while retaining any valid models.dev cache. Add
+`--refresh-catalog` only when you deliberately want a new models.dev download.
+Invalid config leaves the last known-good registrations intact.
+
+Discovery uses curl outside Pi's fetch pipeline, so `pi-proxy-router` does not
+cover it. Set `discovery_proxy = "socks5h://host:7890"` on a v2/v3 instance to
+proxy only that instance's `/models` probes. It does not affect chat requests.
+For the shared models.dev catalog download, set
+`PI_TOML_PROVIDER_MODEL_DEV_PROXY` in the environment before starting Pi. This
+variable is not used for provider model discovery. Catalog downloads are cached
+for 24 hours on startup, and `/modelreload` reuses an existing valid cache
+unless `--refresh-catalog` is given; a failed refresh can still fall back to
+stale cache.
 
 For an actual unversioned legacy setup, use the dedicated compatibility
 migration. It preserves existing model-name grouping, primary IDs, endpoints,
